@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img"><title>Komorebi-NN</title>
+<polygon points="21.00,2.00 43.00,2.00 40.50,8.00 23.50,8.00" fill="#73b5a7" stroke="#73b5a7" stroke-width=".4"/>
+<polygon points="43.00,2.00 57.00,16.00 51.00,18.50 40.50,8.00" fill="#4c9989" stroke="#4c9989" stroke-width=".4"/>
+<polygon points="57.00,16.00 57.00,48.00 51.00,45.50 51.00,18.50" fill="#25695b" stroke="#25695b" stroke-width=".4"/>
+<polygon points="57.00,48.00 43.00,62.00 40.50,56.00 51.00,45.50" fill="#1b4d42" stroke="#1b4d42" stroke-width=".4"/>
+<polygon points="43.00,62.00 21.00,62.00 23.50,56.00 40.50,56.00" fill="#1b4d42" stroke="#1b4d42" stroke-width=".4"/>
+<polygon points="21.00,62.00 7.00,48.00 13.00,45.50 23.50,56.00" fill="#35806f" stroke="#35806f" stroke-width=".4"/>
+<polygon points="7.00,48.00 7.00,16.00 13.00,18.50 13.00,45.50" fill="#4c9989" stroke="#4c9989" stroke-width=".4"/>
+<polygon points="7.00,16.00 21.00,2.00 23.50,8.00 13.00,18.50" fill="#73b5a7" stroke="#73b5a7" stroke-width=".4"/>
+<polygon points="23.50,8.00 40.50,8.00 37.50,14.50 26.50,14.50" fill="#d3eee8" stroke="#d3eee8" stroke-width=".4"/>
+<polygon points="40.50,8.00 51.00,18.50 44.50,21.50 37.50,14.50" fill="#73b5a7" stroke="#73b5a7" stroke-width=".4"/>
+<polygon points="51.00,18.50 51.00,45.50 44.50,42.50 44.50,21.50" fill="#35806f" stroke="#35806f" stroke-width=".4"/>
+<polygon points="51.00,45.50 40.50,56.00 37.50,49.50 44.50,42.50" fill="#25695b" stroke="#25695b" stroke-width=".4"/>
+<polygon points="40.50,56.00 23.50,56.00 26.50,49.50 37.50,49.50" fill="#25695b" stroke="#25695b" stroke-width=".4"/>
+<polygon points="23.50,56.00 13.00,45.50 19.50,42.50 26.50,49.50" fill="#4c9989" stroke="#4c9989" stroke-width=".4"/>
+<polygon points="13.00,45.50 13.00,18.50 19.50,21.50 19.50,42.50" fill="#a3d3c8" stroke="#a3d3c8" stroke-width=".4"/>
+<polygon points="13.00,18.50 23.50,8.00 26.50,14.50 19.50,21.50" fill="#d3eee8" stroke="#d3eee8" stroke-width=".4"/>
+<polygon points="26.50,14.50 37.50,14.50 44.50,21.50 44.50,42.50 37.50,49.50 26.50,49.50 19.50,42.50 19.50,21.50" fill="#73b5a7" stroke="#73b5a7" stroke-width=".4"/>
+<polygon points="26.50,14.50 37.50,14.50 19.50,21.50" fill="#d3eee8" stroke="#d3eee8" stroke-width=".4"/>
+<polygon points="37.50,14.50 19.50,42.50 19.50,21.50" fill="#a3d3c8" stroke="#a3d3c8" stroke-width=".4"/></svg>

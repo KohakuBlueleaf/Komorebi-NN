@@ -55,21 +55,29 @@ The class's constants and the integers of its handler come from `kernel(...)`, a
 import komorebi as km
 import komorebi_nn
 
+
 @km.tile_function
 def step(a, b, h):
     return a * h + b
+
 
 class Recurrence(km.Program):
     """h[t] = a[t] * h[t - 1] + b[t] over the first dimension of [time, batch, width]."""
 
     @km.handler
-    def run(self, a: km.Tensor, b: km.Tensor, y: km.Tensor, time: int, deep: int, wide: int):
+    def run(
+        self, a: km.Tensor, b: km.Tensor, y: km.Tensor, time: int, deep: int, wide: int
+    ):
         chains = deep * wide
-        for c in range(self.rank * chains // self.size, (self.rank + 1) * chains // self.size):
+        for c in range(
+            self.rank * chains // self.size, (self.rank + 1) * chains // self.size
+        ):
             r = c // wide
             w = c % wide
             h = km.tile.zeros(km.fp32)
-            out = km.Stream(y.tiles[r : time * deep : deep, w : w + 1], write=True, block=4)
+            out = km.Stream(
+                y.tiles[r : time * deep : deep, w : w + 1], write=True, block=4
+            )
             for at, bt in zip(
                 km.Stream(a.tiles[r : time * deep : deep, w : w + 1], block=4),
                 km.Stream(b.tiles[r : time * deep : deep, w : w + 1], block=4),
@@ -77,9 +85,14 @@ class Recurrence(km.Program):
                 h = step(at, bt, h)
                 out.push(h)
 
+
 recurrence = komorebi_nn.kernel(
-    Recurrence, y=lambda a, b: a.shape, time=lambda a, b: a.shape[0],
-    deep=lambda a, b: a.shape[1] // 32, wide=lambda a, b: a.shape[2] // 32)
+    Recurrence,
+    y=lambda a, b: a.shape,
+    time=lambda a, b: a.shape[0],
+    deep=lambda a, b: a.shape[1] // 32,
+    wide=lambda a, b: a.shape[2] // 32,
+)
 ```
 
 The tiles of one step do not depend on each other, so each core takes some of them through all the time steps. The
@@ -119,9 +132,11 @@ of the result is, and Komorebi divides the work.
 import komorebi as km
 import komorebi_nn
 
+
 @km.tile_function
 def gated(up, gate):
     return up * km.silu(gate)
+
 
 class GatedProduct(km.Program):
     K = km.constant()  # tiles
@@ -139,8 +154,12 @@ class GatedProduct(km.Program):
             gate += self.x.tiles[i, k] @ self.b.tiles[k, j]
         self.y.tiles[i, j] = gated(up, gate)
 
+
 product = komorebi_nn.kernel(
-    GatedProduct, y=lambda x, a, b: (*x.shape[:-1], a.shape[-1]), K=lambda x, a, b: -(-x.shape[-1] // 32))
+    GatedProduct,
+    y=lambda x, a, b: (*x.shape[:-1], a.shape[-1]),
+    K=lambda x, a, b: -(-x.shape[-1] // 32),
+)
 ```
 
 What the cores share follows from the indices. `x.tiles[i, k]` does not name `j`, so one core reads it and hands it to
@@ -225,6 +244,7 @@ streams `x` past them. It is the first that comes to mind, short, and everything
 def gated(up, gate):
     return up * km.silu(gate)
 
+
 class ByColumn(km.Program):
     K = km.constant(32)
     a1: km.L1[km.bf16, K, 1, 32, 32]
@@ -235,7 +255,15 @@ class ByColumn(km.Program):
         return x @ w
 
     @km.handler
-    def product(self, x: km.Tensor, a: km.Tensor, b: km.Tensor, y: km.Tensor, rows: int, columns: int):
+    def product(
+        self,
+        x: km.Tensor,
+        a: km.Tensor,
+        b: km.Tensor,
+        y: km.Tensor,
+        rows: int,
+        columns: int,
+    ):
         if self.rank < columns:
             mine = self.rank
             self.a1.fill(km.Stream(a.tiles[0 : self.K, mine : mine + 1]))
@@ -267,6 +295,7 @@ same rows of `x`, and all cores of one column the same columns of the weights. S
 ```python
 COLUMNS, ROWS = 12, 10  # the grid of cores
 
+
 class GatedProduct(km.Program):
     """Core (i, j) of the grid makes a block of y; x is cast along the rows of cores, both weights
     together down the columns."""
@@ -283,29 +312,55 @@ class GatedProduct(km.Program):
         return x @ w
 
     @km.handler
-    def product(self, x: km.Tensor, a: km.Tensor, b: km.Tensor, y: km.Tensor, rows: int, columns: int, rounds: int):
+    def product(
+        self,
+        x: km.Tensor,
+        a: km.Tensor,
+        b: km.Tensor,
+        y: km.Tensor,
+        rows: int,
+        columns: int,
+        rounds: int,
+    ):
         along = km.Broadcast(self, along="row", window=2)
         down = km.Broadcast(self, along="column", window=2)
-        left = min(self.x * self.WIDE, columns - 1)  # a core past the edge repeats the last
+        left = min(
+            self.x * self.WIDE, columns - 1
+        )  # a core past the edge repeats the last
         for turn in range(rounds):
             top = min((turn * 10 + self.y) * self.HIGH, rows - 1)
             for chunk in range(self.K // self.STEP):
                 k = chunk * self.STEP
                 if along.sender():
-                    xs = along.cast(x.tiles[top : min(top + self.HIGH, rows), k : k + self.STEP].read())
+                    xs = along.cast(
+                        x.tiles[
+                            top : min(top + self.HIGH, rows), k : k + self.STEP
+                        ].read()
+                    )
                 else:
                     xs = along.arrive()
                 if down.sender():
-                    ws = down.cast(a.tiles[k : k + self.STEP, left : min(left + self.WIDE, columns)].read())
+                    ws = down.cast(
+                        a.tiles[
+                            k : k + self.STEP, left : min(left + self.WIDE, columns)
+                        ].read()
+                    )
                 else:
                     ws = down.arrive()
                 self.up += self.times(xs, ws)
                 if down.sender():
-                    vs = down.cast(b.tiles[k : k + self.STEP, left : min(left + self.WIDE, columns)].read())
+                    vs = down.cast(
+                        b.tiles[
+                            k : k + self.STEP, left : min(left + self.WIDE, columns)
+                        ].read()
+                    )
                 else:
                     vs = down.arrive()
                 self.gate += self.times(xs, vs)
-            y.tiles[top : min(top + self.HIGH, rows), left : min(left + self.WIDE, columns)].write(gated(self.up, self.gate))
+            y.tiles[
+                top : min(top + self.HIGH, rows), left : min(left + self.WIDE, columns)
+            ].write(gated(self.up, self.gate))
+
 
 def high(x, a, b):
     """The tiles of a block's height: as many rounds as the sums need to fit a core's memory."""
@@ -314,11 +369,17 @@ def high(x, a, b):
     rounds = -(-each * wide // 80)
     return -(-each // rounds)
 
+
 product = komorebi_nn.kernel(
-    GatedProduct, y=lambda x, a, b: (x.shape[0], a.shape[1]), K=lambda x, a, b: x.shape[1] // 32,
-    HIGH=high, WIDE=lambda x, a, b: -(-(a.shape[1] // 32) // COLUMNS),
-    rows=lambda x, a, b: x.shape[0] // 32, columns=lambda x, a, b: a.shape[1] // 32,
-    rounds=lambda x, a, b: -(-(x.shape[0] // 32) // (ROWS * high(x, a, b))))
+    GatedProduct,
+    y=lambda x, a, b: (x.shape[0], a.shape[1]),
+    K=lambda x, a, b: x.shape[1] // 32,
+    HIGH=high,
+    WIDE=lambda x, a, b: -(-(a.shape[1] // 32) // COLUMNS),
+    rows=lambda x, a, b: x.shape[0] // 32,
+    columns=lambda x, a, b: a.shape[1] // 32,
+    rounds=lambda x, a, b: -(-(x.shape[0] // 32) // (ROWS * high(x, a, b))),
+)
 ```
 
 | rows | 64 | 1,024 | 16,384 |

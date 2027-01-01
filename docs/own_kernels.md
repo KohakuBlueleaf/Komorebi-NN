@@ -15,12 +15,14 @@ does, for a computation that is not element by element.
 import komorebi as km
 import komorebi_nn
 
+
 @km.tile_function
 def gated(h, g):
     return km.silu(h) * g
 
+
 gate = komorebi_nn.kernel(gated)
-y = gate(h, g)          # h and g are tensors on "tt"
+y = gate(h, g)  # h and g are tensors on "tt"
 ```
 
 Read `gated` as if `h` and `g` were numbers: it is computed for every element. The functions come from `komorebi`
@@ -44,6 +46,7 @@ name, and have defaults, as in any Python function.
 @km.tile_function
 def split(x, at):
     return km.maximum(x - at, 0.0), km.minimum(x - at, 0.0)
+
 
 above, below = komorebi_nn.kernel(split)(x, 0.25)
 ```
@@ -82,6 +85,7 @@ def layer_norm(x):
     d = x - km.row_mean(x)
     return d * km.rsqrt(km.row_mean(d * d) + 1e-5)
 
+
 @km.tile_function
 def softmax(x):
     e = km.exp(x - km.row_max(x))
@@ -104,9 +108,10 @@ input that is always a number it may leave the gradient out:
 
 ```python
 @km.tile_function
-def gated_slope(d, h, g):          # d: the gradient of y
+def gated_slope(d, h, g):  # d: the gradient of y
     s = km.sigmoid(h)
-    return d * g * s * (1 + h * (1 - s)), d * km.silu(h)      # of h, of g
+    return d * g * s * (1 + h * (1 - s)), d * km.silu(h)  # of h, of g
+
 
 gate = komorebi_nn.kernel(gated, grad=gated_slope)
 gate(h, g).sum().backward()
@@ -121,7 +126,7 @@ To check a gradient, compare it with torch's on the CPU, in `float64`:
 
 ```python
 a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
-(torch.nn.functional.silu(a) * b).sum().backward()          # a.grad beside h.grad
+(torch.nn.functional.silu(a) * b).sum().backward()  # a.grad beside h.grad
 ```
 
 ### What it costs
@@ -184,7 +189,11 @@ what a formula cannot say, or to try an order of work of your own.
 and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
 
 ```python
-matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (*x.shape[:-1], w.shape[-1]), K=lambda x, w: -(-x.shape[-1] // 32))
+matmul = komorebi_nn.kernel(
+    MatMul,
+    y=lambda x, w: (*x.shape[:-1], w.shape[-1]),
+    K=lambda x, w: -(-x.shape[-1] // 32),
+)
 ```
 
 A sum along a row reads the row's tiles together: a stream of `row=` tiles, and a tile function whose parameter is the
@@ -201,13 +210,23 @@ class RowNorm(km.Program):
 
     @km.handler
     def rows(self, x: km.Tensor, y: km.Tensor, count: int):
-        for r in range(self.rank * count // self.size, (self.rank + 1) * count // self.size):
-            out = km.Stream(y.tiles[r : r + 1, 0 : self.WIDE], write=True, block=self.WIDE)
-            for row in km.Stream(x.tiles[r : r + 1, 0 : self.WIDE], block=self.WIDE, row=self.WIDE):
+        for r in range(
+            self.rank * count // self.size, (self.rank + 1) * count // self.size
+        ):
+            out = km.Stream(
+                y.tiles[r : r + 1, 0 : self.WIDE], write=True, block=self.WIDE
+            )
+            for row in km.Stream(
+                x.tiles[r : r + 1, 0 : self.WIDE], block=self.WIDE, row=self.WIDE
+            ):
                 out.push(self.norm(row, 32 * self.WIDE))
 
+
 norm = komorebi_nn.kernel(
-    RowNorm, y=lambda x: x.shape, WIDE=lambda x: x.shape[1] // 32, count=lambda x: x.shape[0] // 32
+    RowNorm,
+    y=lambda x: x.shape,
+    WIDE=lambda x: x.shape[1] // 32,
+    count=lambda x: x.shape[0] // 32,
 )
 ```
 

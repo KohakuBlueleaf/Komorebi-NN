@@ -1,23 +1,78 @@
-# Komorebi-NN
+<h1 align="center"><img src="docs/images/mark.svg" width="44" align="center" alt=""> Komorebi-NN</h1>
 
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-4C9989)](LICENSE)
-[![Kernels: Komorebi](https://img.shields.io/badge/kernels-Komorebi-BC4C00)](https://github.com/KohakuBlueleaf/Komorebi)
+<p align="center"><b>Change the device. Keep the code.</b><br>A PyTorch device for Tenstorrent cards.</p>
 
-**Change the device. Keep the code.**
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1b6b5a?labelColor=4a4038" alt="License: Apache 2.0"></a>
+  <a href="https://github.com/KohakuBlueleaf/Komorebi"><img src="https://img.shields.io/badge/kernels-Komorebi-9c2a10?labelColor=4a4038" alt="Kernels: Komorebi"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/PyTorch-2.15-0f52ba?labelColor=4a4038" alt="PyTorch 2.15"></a>
+</p>
 
-A PyTorch device for Tenstorrent cards. Models, autograd, optimizers and `torch.autocast` run on `tt` as they do on
-`cuda`. Its kernels are written in [Komorebi](https://github.com/KohakuBlueleaf/Komorebi), built once and loaded once:
-after that a call of any shape is a few hundred bytes to a queue in the card, and nothing is compiled for it. It is in
-early development.
+This is the example from the model card of [MOSS-Image](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT), a
+text-to-image model, with `"cuda"` read `"tt"`, and 16 steps in place of its 50:
+
+```python
+import torch
+from diffusers import DiffusionPipeline
+
+pipe = DiffusionPipeline.from_pretrained(
+    "OpenMOSS-Team/MOSS-Image-SFT",
+    custom_pipeline="pipeline_moss_image",
+    trust_remote_code=True,
+    torch_dtype={"default": torch.bfloat16, "vae": torch.float32},
+)
+pipe.scheduler = type(pipe.scheduler).from_config(pipe.scheduler.config)
+pipe.to("tt")  # the model card says "cuda"
+
+prompt = '''A wide view of a refrigerator beside a kitchen counter with a fruit bowl. A small sticky note on the refrigerator door is handwritten in Chinese:
+"记得买牛奶和鸡蛋！
+牛奶两盒，鸡蛋一打。
+顺便带一袋面包。"'''
+
+image = pipe(
+    prompt,
+    height=1024,
+    width=1024,
+    num_inference_steps=16,
+    guidance_scale=3.0,
+    uncond_skip_layers=[22],
+    generator=torch.Generator("cpu").manual_seed(42),
+).images[0]
+image.save("refrigerator_note.png")
+```
+
+<p align="center"><img src="docs/images/moss.jpg" width="512" alt="A steel refrigerator beside a kitchen counter with a bowl of fruit. On its door a yellow note with three lines of handwritten Chinese: remember to buy milk and eggs, two boxes of milk and a dozen eggs, and a bag of bread on the way."></p>
+
+*The picture this made on one card. The prompt is the model card's own; the model is Apache-2.0.*
+
+Nothing was added for the card. The text encoder, the transformer and the VAE all run on it, one call after another, the
+first two in bfloat16 and the VAE in float32, as the model card has them. Moving the 26 GB there took 18 s, a step 1.8
+s, and the picture was there 32 s after the prompt: one run on one Blackhole P150A, the files already in the host's
+memory. [Two more lines](#what-runs-with-the-device-changed) make a step about half as long.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/teaser-dark.svg">
-  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 66 ms on three lines, Python, X280 1 and the cores, and the same step on one card, on two and on a V100 in float16: 66, 41 and 61 ms. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, the right answers of a classifier after each epoch on both, and six measured numbers, each beside its fastest rival: five where the card is ahead and one, a training step, where it is behind.">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/use-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/use-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/use-dark.svg">
+  <img src="docs/images/use-light.svg" width="100%" alt="Three columns. Your program: pipe.to with cuda struck out and tt written in its place, and under it the libraries diffusers, transformers, Trainer, accelerate, PEFT, timm and torchvision. An arrow leads to the card, the tile grid of a P150A with its 120 cores, its DRAM banks and four X280 processors. From it three arrows: a picture, by MOSS-Image; your own kernel, km.silu(h) * g; a trained model, its right answers rising over five epochs to 62.8 percent.">
 </picture>
 
-*Left, lines of ordinary PyTorch and of a kernel. Middle, the card while it runs one of them, the linear layer of the
-attention, without Python's help: the cores, banks and arrows are those of the real plan. Right, what came out of it,
-with the times where a V100 or TT-NN is faster in red.*
+Models, autograd, optimizers and `torch.autocast` run on `tt` as they do on `cuda`. The kernels are written in
+[Komorebi](https://github.com/KohakuBlueleaf/Komorebi), built once and loaded once: after that a call of any shape is a
+few hundred bytes to a queue in the card, and nothing is compiled for it.
+
+## Is it for you?
+
+**It fits** if you have a Blackhole P150A, or two in one machine, and PyTorch code that you would rather not rewrite: to
+make pictures, to train small and middle-sized models, to try a kernel of your own.
+
+**It does not fit** if you need another card, more than two, a wheel from PyPI, sparse or quantized tensors, or much
+float32 arithmetic in products. [What it does not do yet](#what-it-does-not-do-yet) has the list.
+
+**Its state:** early development. It is built from source, and its interface may still change. PyTorch's own table of
+operators has 663 entries, of which 580 run; what has no kernel raises an error that names it.
+
+**How fast it is**, beside a V100:
 
 | Program | One card | Two cards | V100 |
 |---|---:|---:|---:|
@@ -29,16 +84,15 @@ with the times where a V100 or TT-NN is faster in red.*
 | The same with 32.6 M parameters | 184&nbsp;ms | **109&nbsp;ms** | 178&nbsp;ms |
 
 **Pictures are made faster on one card than on a V100. In training the two are about level:** a step on one card takes
-from as long to 8 % longer, and two cards are ahead. [Where the time of a step goes](#python-runs-ahead) says why, and
-[Results](#results) has the rows we lose, against TT-NN too. A product's answer is less exact than it was: it takes two
-passes now and not three, as TT-NN's do here.
+from as long to 8 % longer. [Where the time of a step goes](#python-runs-ahead) says why, and [Results](#results) has the
+rows we lose, against TT-NN too.
 
 One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results.
 It is a 32 GB board with 72 compute units where a usual V100 has 80, and with faster memory, 1,133 GB a second against
 898: a usual one should be somewhat faster in products and slower in additions, so read a difference of 10 % as even.
 Both run the same PyTorch script. The conditions are in [measured](docs/measured.md).
 
-## Have it in five minutes
+## Install
 
 Linux, Python 3.13, a C++20 compiler, and Komorebi from its `main`, which is ahead of the releases on PyPI:
 
@@ -81,22 +135,22 @@ python examples/diffusion.py
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/start-lines-dark.svg">
-  <img src="docs/images/start-lines-light.svg" width="100%" alt="The lines of examples/diffusion.py that name the device.">
+  <img src="docs/images/start-lines-light.svg" width="100%" alt="The lines of examples/diffusion.py that name the device: the argument --device with tt as its default, the model moved to it, and autocast in bfloat16 around the loss.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/start-pictures-dark.svg">
-  <img src="docs/images/start-pictures-light.svg" width="100%" alt="Noise becomes pictures over 400 steps of training.">
+  <img src="docs/images/start-pictures-light.svg" width="100%" alt="Sixteen pictures of four classes before the first step and after 100, 200 and 400 steps, from noise to vague small planes, cars, horses and ships, with the loss of each hundred steps and that on held-out images below.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/start-time-dark.svg">
-  <img src="docs/images/start-time-light.svg" width="100%" alt="The whole run of examples/diffusion.py in one minute.">
+  <img src="docs/images/start-time-light.svg" width="100%" alt="The time of the whole run as one bar: the start, the steps, which take most of it, the held-out images and the pictures, a minute in all.">
 </picture>
 
 *What the script prints and draws on one card, here with `--every 100`: four of its ten classes, a column each. Before
 the first step the network's last layer is zero, so its picture is the noise. After one minute shapes and colours are
-there and details are not; the pictures of a longer training are under [Results](#results).*
+there and details are not; the pictures of a longer training are under [Is it right?](#is-it-right)*
 
 [mlp.py](examples/mlp.py) trains a small network on the card and on the CPU from the same start, their losses side by
 side. [classifier.py](examples/classifier.py) trains a vision transformer on the same images, and
@@ -104,30 +158,167 @@ side. [classifier.py](examples/classifier.py) trains a vision transformer on the
 [sdxl.py](examples/sdxl.py) draws with SDXL through diffusers, with `--compile` through `torch.compile`, and
 [qwen.py](examples/qwen.py) has a language model of transformers write, learn a sentence in ten steps, and write again;
 `pip install diffusers transformers accelerate` for these.
-[own_kernel.py](examples/own_kernel.py) writes an operation of its own as a formula, the gate of a SwiGLU layer with its
-gradient, and trains with it; [Kernels of your own](docs/own_kernels.md) says how.
 
 **In your own script** three things matter:
 
 ```python
 model.to("tt")
-with torch.autocast("tt", dtype=torch.bfloat16):  # products in bf16, the matrix unit's format
+with torch.autocast(
+    "tt", dtype=torch.bfloat16
+):  # products in bf16, the matrix unit's format
     loss = model(x).square().mean()
 torch.save(model.state_dict(), "model.pt")  # load it elsewhere with map_location="cpu"
 ```
 
-In diffusers, transformers and accelerate name the device as you would name `cuda`: `.to("tt")`, `device_map="tt"`,
-`torch.Generator("tt")`. `Trainer(bf16=True)` and `Accelerator()` find the card by themselves.
-
 **No card at hand?** `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but slow, for trying code. It
 warns where a card would raise.
 
-None of these scripts was written for a card, and nothing was compiled between their first step and their last. What
-does the card run, then?
+## What runs with the device changed
+
+Libraries take `tt` where they take `cuda`: `.to("tt")`, `device_map="tt"`, `torch.Generator("tt")`. Those that look for a
+device themselves find the card. What follows needs
+`pip install diffusers transformers accelerate peft timm torchvision`; the models here are small and begin from random
+weights, so that each block runs as it stands.
+
+**MOSS-Image** is the example above. Two more lines before the call compile its transformer and hold that one's weights
+in [8 bits](docs/block_floats.md):
+
+```python
+import komorebi_nn
+
+komorebi_nn.block_float_linears(pipe.transformer)
+pipe.transformer.forward = torch.compile(pipe.transformer.forward)
+```
+
+On the same card, with the same prompt and 16 steps, the later steps then took 0.85 s each where they took 1.8. The first
+took 4 s, for the compiling, and all 16 took 16 s and not 29: one run each. The weights are rounded, so the picture is not
+quite the same one.
+
+**SDXL** runs through diffusers too: [sdxl.py](examples/sdxl.py) draws with it, and its times are under
+[Results](#results). Moving parts of a pipeline to the CPU and back, slicing and tiling were tried on a tiny SDXL.
+
+**Trainer** finds the card by itself:
+
+```python
+import torch
+from transformers import GPT2Config, GPT2LMHeadModel, Trainer, TrainingArguments
+
+data = [{"input_ids": x, "labels": x} for x in torch.randint(0, 256, (1024, 64))]
+model = GPT2LMHeadModel(GPT2Config(vocab_size=256, n_embd=128, n_layer=2, n_head=4))
+args = TrainingArguments("out", bf16=True, max_steps=40)
+Trainer(model=model, args=args, train_dataset=data).train()
+```
+
+**accelerate, and LoRA with PEFT**, going on with that model:
+
+```python
+from accelerate import Accelerator
+from peft import LoraConfig, get_peft_model
+
+accelerator = Accelerator(mixed_precision="bf16")
+model = get_peft_model(
+    model, LoraConfig(target_modules=["c_attn"], fan_in_fan_out=True)
+)
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+loader = torch.utils.data.DataLoader(data, batch_size=32)
+model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
+for batch in loader:
+    accelerator.backward(model(**batch).loss)
+    optimizer.step()
+    optimizer.zero_grad()
+```
+
+**timm**, here with `torch.autocast`, which takes bfloat16 when no type is named:
+
+```python
+import timm
+
+model = timm.create_model("convnext_atto", num_classes=10).to("tt")
+with torch.autocast("tt"):
+    loss = model(torch.randn(8, 3, 224, 224, device="tt")).square().mean()
+loss.backward()
+```
+
+**Detection with torchvision**: Faster, Mask and Keypoint R-CNN train and infer. Their `nms` and `roi_align` have kernels:
+
+```python
+from torchvision.models.detection import fasterrcnn_resnet50_fpn
+
+model = fasterrcnn_resnet50_fpn(weights=None, weights_backbone=None, num_classes=5)
+model.to("tt")
+images = [torch.rand(3, 480, 640, device="tt")]
+boxes = torch.tensor([[40.0, 60.0, 200.0, 300.0]], device="tt")
+targets = [{"boxes": boxes, "labels": torch.tensor([1], device="tt")}]
+sum(model(images, targets).values()).backward()
+found = model.eval()(images)
+```
+
+## A kernel of your own
+
+When torch has no operator for what you want, several calls do it, and each reads its inputs from the card's memory and
+writes its result there. Write it as one formula instead. Read it as if `h` and `g` were numbers: it is computed for every
+element, and `km.row_mean` is the mean of the row the element stands in.
+
+```python
+import komorebi as km
+import torch
+import torch.nn.functional as F
+
+import komorebi_nn
+
+
+@km.tile_function
+def centred(h, g):
+    d = h - km.row_mean(h)
+    return km.silu(d) * g
+
+
+@km.tile_function
+def centred_slope(up, h, g):  # up: the gradient of the result
+    d = h - km.row_mean(h)
+    s = km.sigmoid(d)
+    e = up * g * s * (1 + d * (1 - s))
+    return e - km.row_mean(e), up * km.silu(d)  # of h, of g
+
+
+gate = komorebi_nn.kernel(centred, grad=centred_slope)
+
+h, g = torch.randn(2, 64, 512, device="tt", dtype=torch.bfloat16).unbind()
+h.requires_grad_(), g.requires_grad_()
+gate(h, g).sum().backward()
+```
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/own-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/own-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/own-dark.svg">
+  <img src="docs/images/own-light.svg" width="100%" alt="Left, a formula of two lines: d = h - km.row_mean(h), and return km.silu(d) * g. Ribbons tie its pieces to what they become. km.row_mean(h) becomes the first command, a reduction that makes one mean of each row. The subtraction, silu and the product with g become three steps of the second command, a map: each core reads h, the mean and g, its vector unit does the three steps one after another, and the core writes the result.">
+</picture>
+
+*A line of a formula, and what the cores do with it. The mean of a row needs the whole row, so it is a command before the
+other; the rest is one.*
+
+There is nothing to compile: the steps travel with the call, and the first one runs at once. Written with torch's
+operators the same is four commands, and every value between them goes through DRAM. For 2048 x 5120 elements in bfloat16
+the formula took 294 µs and torch's operators 448, on one P150A, the median of five rounds of 60 calls. Check a gradient
+against torch's own on the CPU, in float64:
+
+```python
+a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
+(F.silu(a - a.mean(-1, keepdim=True)) * b).sum().backward()
+print((h.grad.cpu() - a.grad).abs().max(), (g.grad.cpu() - b.grad).abs().max())
+```
+
+Here the largest differences were 0.008 and 0.009, bfloat16's rounding. A formula joins the others around it under
+`torch.compile`. It takes any shape, views, broadcasting and both cards. What it cannot say, a product with what follows
+it or a recurrence, is a class of Komorebi: [Kernels of your own](docs/own_kernels.md) has both, and
+[own_kernel.py](examples/own_kernel.py) trains a SwiGLU layer with its gate as a formula.
+
+None of the scripts above was written for a card, and a new shape compiles nothing. What does the card run, then?
 
 ## What happens to a line
 
-A step of that training makes 892 calls to the device, and each is started by itself.
+A step of `examples/diffusion.py` makes 892 calls to the device, and each is started by itself.
 
 A Tenstorrent card is a grid of small processors, the Tensix cores. Each has 1.5 MB of memory of its own, a matrix unit,
 a vector unit and two processors that only move data; a network on the chip joins the cores to each other and to eight
@@ -136,23 +327,18 @@ run ordinary C. Follow one line of `examples/diffusion.py` through all of this, 
 keys and values:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-way-dark.svg">
-  <img src="docs/images/call-way-light.svg" width="100%" alt="How a line of Python becomes one command.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-closer-dark.svg">
+  <img src="docs/images/call-closer-light.svg" width="100%" alt="Above, a line of Python on the host: torch finds the device of x, the planner cuts the work for the cores, the queue finds which calls must end first, and the list in the card is written; 7 microseconds in all, 0.9 for the plan and 2.8 for writing. Dashed lines open the writing into the card below: the tile grid of a P150A, where the host's lines land in the memory of X280 1, its thread passes the command to X280 0, and that one sends it to all 120 cores. One core's memory is opened: code, 807 KB of buffers for this product, and every kernel, there since the start.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-words-dark.svg">
-  <img src="docs/images/call-words-light.svg" width="100%" alt="The command: 106 words, of which 20 differ for another batch.">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-card-dark.svg">
-  <img src="docs/images/call-card-light.svg" width="100%" alt="The card takes the command from X280 1 to 120 cores.">
+  <img src="docs/images/call-words-light.svg" width="100%" alt="The command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory. The 20 words that differ for 160 images are marked, with their values beside those for 128.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-scale-dark.svg">
-  <img src="docs/images/call-scale-light.svg" width="100%" alt="What each part of a call takes, on one scale.">
+  <img src="docs/images/call-scale-light.svg" width="100%" alt="On one scale of time, from under a microsecond to milliseconds: looking a plan up, an empty call, a call on the host, the product on the card with 128 and with 160 images, and, once, the first call with a new shape.">
 </picture>
 
 *One call, from the line to the cores: a line of Python becomes 106 words, and the card does the rest. Another batch
@@ -161,11 +347,13 @@ changes 20 of the words and no code. The words are the planner's own, the times 
 **On the host, a call becomes words.** Torch sees that `x` is on `tt` and hands the call to the device. There a planner
 decides how the cores share the work: which of them work on the same rows, how many tiles each takes at a time, where in
 its memory each buffer begins. (A tile is 32 x 32 numbers, the unit the matrix hardware works on.) For this layer the
-decision is 106 words, 424 bytes. They say everything about the shape; the kernel's code says nothing about it.
+decision is 106 words, 424 bytes. They say everything about the shape; the kernel's code says nothing about it. None of
+them is a constant of the code.
 
 **On the card, a thread takes over.** The words go into a list in the memory of an X280, together with the numbers of
 the calls that must end first: those that write what this one reads, or use what it writes. A thread on that X280 walks
-the list and starts each call as soon as those have ended, up to eight side by side. Python is not asked. It has long
+the list, which has 2,048 lines, and starts each call as soon as those have ended. A product's 120 cores start together;
+calls that need fewer run side by side, up to eight, when none waits for another. Python is not asked. It has long
 gone on to the next line: of the 66 ms of a step, the card waits for Python less than one.
 
 **On the cores, nothing is loaded.** All kernels are one program, which every core holds from the moment the device
@@ -176,10 +364,10 @@ changes, and why the batch of 160 pictures at the end of the example runs on the
 **A new shape is not quite free.** The planner tries the ways to cut the card and estimates each one's time; for this
 layer that takes the host 16 ms, once. From then on the plan is looked up in under a microsecond, and a call with 160
 images takes 218 µs, beside 175 with 128. All layers together: the example's model needs 91 ms for its first forward
-pass with 160 images and 27 ms for the second. Twenty of the 106 words change from 128 images to 160, and the most
-interesting are those that say how the cores are cut: from four groups to three. What those groups do is the kernel's
-business. (The words and the cut shown on this page are those of the build of 2026-12-25. Today's planner takes one
-group of 12 x 10 cores for this layer, and 6 of 126 words change.)
+pass with 160 images and 27 ms for the second. The cards compile nothing for it. Twenty of the 106 words change from 128
+images to 160, and the most interesting are those that say how the cores are cut: from four groups to three. What those
+groups do is the kernel's business. (The words and the cut shown on this page are those of the build of 2026-12-25.
+Today's planner takes one group of 12 x 10 cores for this layer, and 6 of 126 words change.)
 
 ## One form for products
 
@@ -190,26 +378,27 @@ that is the whole difference:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-form-dark.svg">
-  <img src="docs/images/product-form-light.svg" width="100%" alt="A matrix product and convolutions in one form.">
+  <img src="docs/images/product-form-light.svg" width="100%" alt="A matrix product and convolutions written as one sum over k: in a product k runs over the columns of a and the rows of b, in a convolution over the places under the window and the channels at each.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-grid-dark.svg">
-  <img src="docs/images/product-grid-light.svg" width="100%" alt="The planner cuts the cores of a card into cells.">
+  <img src="docs/images/product-grid-light.svg" width="100%" alt="The tile grid of a P150A, its 120 cores cut into four cells of 3 by 10 for one product. Chunks of a are cast along the rows of a cell, chunks of b down its columns, each read from DRAM by one core.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-core-dark.svg">
-  <img src="docs/images/product-core-light.svg" width="100%" alt="Two movers and a matrix unit in one core.">
+  <img src="docs/images/product-core-light.svg" width="100%" alt="One core: a mover that brings a, a mover that brings b and carries the result away, and the matrix unit between them, with the core's memory and the lines of the kernel that do each.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-speed-dark.svg">
-  <img src="docs/images/product-speed-light.svg" width="100%" alt="How near products and convolutions come to the matrix units alone.">
+  <img src="docs/images/product-speed-light.svg" width="100%" alt="Bars for products and convolutions of several sizes: what part of the matrix units' own speed each reaches when called from torch.">
 </picture>
 
 *One kernel for matrix products and for convolutions of any dimension. Cores in a row share what they read of `a`, cores
-in a column what they read of `b`. The cut, the banks and the memory are those of the call in the last section.*
+in a column what they read of `b`. The places under a convolution's window are laid end to end in row `i`. The cut, the
+banks and the memory are those of the call in the last section.*
 
 **A row of cores shares rows, a column shares columns.** A core that makes rows 0 to 24 of the result needs rows 0 to 24
 of `a`, and so do its neighbours to the left and right; the cores above and below it need the same columns of `b`. So a
@@ -224,13 +413,15 @@ of 4 x 10 come out ahead. Nobody tunes a layer by hand.
 
 **Three processors work at once in a core.** One mover brings `a`, the other brings `b` and carries the result away, and
 the matrix unit multiplies the chunk that has come while up to two more are on their way. The sums stay in the core's
-memory in float32 until the last chunk is in; only then are they rounded to bfloat16. For a convolution there is one
+memory in float32 until the last chunk is in; only then are they rounded to bfloat16. Four
+chunks of two channel tiles make a block of 9 x 8 tiles, and three blocks the core's part. For a convolution there is one
 thing more: `a` is put together by a table, made by the planner, of the input's rows that lie under the window.
 
 **How fast is that?** The matrix units of 120 cores can do 1.7 x 10¹⁴ multiplications a second at the precision used
-here. Called from torch, a large product, 4096 cubed, reaches 62 % of that; a small one, 1024 cubed, is over in 31 µs
-and reaches 21 %. The 3 x 3 convolutions here reach 25 to 46 %, on an image that lies as the convolution before left it.
-An image fresh from the CPU has its channels first and is turned round before its first convolution; send it as
+here: 2,048 a cycle and core at 1,350 MHz, halved by the two passes of a bfloat16 product. Called from torch, a large
+product, 4096 cubed, reaches 62 % of that; a small one, 1024 cubed, is over in 31 µs and reaches 21 %. The 3 x 3
+convolutions here reach 25 to 46 %, on an image that lies as the convolution before left it. An image fresh from the CPU
+has its channels first and is turned round before its first convolution; send it as
 `channels_last` and that is saved. [Measured](docs/measured.md) has these times beside TT-NN's and a V100's.
 
 Products are where the arithmetic is, but of the step's 892 calls only about a hundred are products. What are the
@@ -243,26 +434,27 @@ three calls and is one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/attention-rows-dark.svg">
-  <img src="docs/images/attention-rows-light.svg" width="100%" alt="How the rows of queries of an attention are dealt to the cores.">
+  <img src="docs/images/attention-rows-light.svg" width="100%" alt="The call scaled_dot_product_attention on a P150A: 60 strips of two cores, each with 68 or 69 of the 4,096 rows of query tiles. One head is drawn larger: its eight rows dealt to cores 26 and 38 in turn, with eight key tiles above that meet the rows three at a time.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/attention-registers-dark.svg">
-  <img src="docs/images/attention-registers-light.svg" width="100%" alt="Scores made, used and forgotten in the registers.">
+  <img src="docs/images/attention-registers-light.svg" width="100%" alt="Three tiles of scores in the registers become powers of two in place, are multiplied with the values and added to the row's sums; at the end the sums are divided. In a causal attention a row's keys end at its diagonal tile. All scores of the call would be 67 megabytes; a core keeps 20 kilobytes of a row.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/attention-backward-dark.svg">
-  <img src="docs/images/attention-backward-light.svg" width="100%" alt="The gradients of an attention in one kernel.">
+  <img src="docs/images/attention-backward-light.svg" width="100%" alt="The backward pass: a block of pairs of query and key tiles that gives the gradients of queries, keys and values, with its formulas, the kernel's lines and a core's memory to scale.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/attention-times-dark.svg">
-  <img src="docs/images/attention-times-light.svg" width="100%" alt="The time of an attention as one kernel and as three calls.">
+  <img src="docs/images/attention-times-light.svg" width="100%" alt="Times of four attentions, forward and backward, as one kernel and as a product, a softmax and another product: the one kernel is several times as fast in each.">
 </picture>
 
 *The attention of the same model. A row of queries stays on one core and the keys come to it, so the matrix of scores is
-never stored. That takes a ninth of the time of a matrix product, a softmax and another product.*
+never stored. For the example's shape that takes a sixth of the time of a matrix product, a softmax and another
+product. Grey is those calls, its bar always as long.*
 
 **Why one kernel.** Made of three calls, an attention writes its matrix of scores to DRAM, reads it for the softmax, and
 reads the result again for the second product. For this layer that is 67 MB each time, and nobody wants to see it: what
@@ -275,7 +467,9 @@ share the keys of a row, and their sums are added up at the end.
 have not come when the first are used. The kernel adds up both, the weighted values and the weights, and divides once at
 the end. The other difficulty is size: an exponential soon leaves the range of a float. So each weight is a power of two
 of the score's distance from the largest one so far, and when a larger one comes that would push a weight past 2^16, the
-two sums are scaled down to it.
+two sums are scaled down to it. Often that is not needed: with many keys the kernel first bounds the scores by the lengths
+of the queries and keys, and where none can leave the range it looks for no largest one.
+
 
 **The backward pass is one kernel too.** Its three gradients need the same weights again. Instead of keeping the matrix,
 the forward pass keeps one number a query, the logarithm of its sum, and with it the backward pass makes any weight
@@ -283,7 +477,8 @@ again from its query and its key alone. It goes over the pairs once and adds to 
 
 **A causal attention, a mask and dropout are the same two kernels.** In a causal one a row's keys end at its diagonal
 tile. Within that tile the later keys get a score of -1e30, whose weight is zero, and the tiles after it are never
-computed. Any other mask is added to the scores while they are in the registers. Dropout draws its random numbers there
+computed. Keys that padding hides are left out the same way. Any other mask is added to the scores while they are in the
+registers, and one that is trained gets its gradient from the same backward pass. Dropout draws its random numbers there
 too, and the backward pass draws the same ones again instead of keeping them.
 
 **Long keys take two commands backward.** In one, the sums for all keys of a head must fit into a core. With 512 keys
@@ -291,19 +486,19 @@ they do. From about 600 on, for heads 64 wide, the pairs are gone over twice: on
 the cores, for the queries' gradient, and once with the keys' rows, for the other two. A core then holds sums for its
 own rows only, so the number of keys has no limit but the card's memory.
 
-**Where it ends.** Float32 inputs, a mask of its own for each query beside a causal order, a mask that is itself trained
-and heads 1,024 numbers wide are made of ordinary calls.
+**Where it ends.** Float32 inputs, a mask of its own for each query beside a causal order and heads 1,024 numbers wide are
+made of ordinary calls.
 
 The other families are simpler, and most of torch is made of them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-table-dark.svg">
-  <img src="docs/images/families-table-light.svg" width="100%" alt="Torch's own table of operators by kernel family.">
+  <img src="docs/images/families-table-light.svg" width="100%" alt="Torch's own table of 663 operators as areas, one for each kernel family: 580 run. Maps are the largest, then reductions, views that need no kernel, products, moves, scatters, random numbers, norms, scans and sorts. Hatched, 83 that are missing, such as svd, inv and det.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-cores-dark.svg">
-  <img src="docs/images/families-cores-light.svg" width="100%" alt="How each family's cores work.">
+  <img src="docs/images/families-cores-light.svg" width="100%" alt="Eight small pieces of the card, one for each family, with the cores that one call lights and arrows for what they read and write: maps, reductions, norms, moves, scatters, sorts, exchanges between cards, and views, which make no call; each with its measured time.">
 </picture>
 
 *Above, PyTorch's own test table: 580 of its 663 operators run, each under the family that does its main work; the
@@ -319,9 +514,8 @@ all.
 
 **Reductions** and **norms** differ in who holds what. A sum over a whole tensor has more cores than results, so each
 core adds up a part and a few cores add up the parts. A norm over the last dimension keeps each row on one core, which
-reads it from DRAM once for the mean, the spread and the result. **Scatters** turn the question round: every core takes
-a
-share of the index and sends each update to the core that owns its page, so no two cores ever write one page.
+reads it from DRAM once for the mean, the spread and the result. **Scatters** turn the question round: every core
+takes a share of the index and sends each update to the core that owns its page, so no two cores ever write one page.
 
 [The kernels](docs/internals/kernels.md) describes each one, and [operators](docs/internals/operators.md) lists what is
 missing. A step strings 892 such calls together, and half of them are over within 20 µs. Who starts the next one?
@@ -333,27 +527,27 @@ whole step, recorded while it ran:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-step-dark.svg">
-  <img src="docs/images/ahead-step-light.svg" width="100%" alt="A training step in time: Python gives the calls, the card runs them.">
+  <img src="docs/images/ahead-step-light.svg" width="100%" alt="One training step of 892 calls on four lines: Python, which gives the forward pass in 2.8 milliseconds; the calls waiting in the list, which fills up and stays full; the cores, coloured by family, which end the forward pass after 22 milliseconds; and the memory, falling through the backward pass.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-spent-dark.svg">
-  <img src="docs/images/ahead-spent-light.svg" width="100%" alt="Where the time of a step goes, and how one call compares with a V100.">
+  <img src="docs/images/ahead-spent-light.svg" width="100%" alt="The same step by family, in milliseconds: maps 34, products 15, reductions 8, norms 3.5, attention 3, moves 2.5. Beside it one call of some families against a V100: the V100 is faster at an addition, gelu, a sum and a transpose, the card at a large product and an attention.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-calls-dark.svg">
-  <img src="docs/images/ahead-calls-light.svg" width="100%" alt="31 calls of the forward pass, given at once and run one after another.">
+  <img src="docs/images/ahead-calls-light.svg" width="100%" alt="31 calls of the forward pass, given within a fraction of a millisecond and run over several. Casts of weights run early, beside other calls.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-waits-dark.svg">
-  <img src="docs/images/ahead-waits-light.svg" width="100%" alt="Ten calls as the card holds them, and what each waits for.">
+  <img src="docs/images/ahead-waits-light.svg" width="100%" alt="Ten of these calls as the card holds them: their lines in the list, their cores, the calls each waits for and when it ran, each starting as the last one it waits for ends; and the lines of the thread on X280 1 that do it.">
 </picture>
 
 *One step of `examples/diffusion.py`: when Python has given the whole forward pass, the card has done an eighth of it,
 and in all the cores wait 0.02 ms for Python. The colours are the families of the last section; the numbers
-in the third and the fourth panel are those of the same calls.*
+in the third and the fourth panel are those of the same calls. The card computes in bfloat16, the V100 in float16.*
 
 **The time Python takes is hidden.** Torch needs about 11 µs for a call, most of it in its own layers above the device,
 and four in ten of the calls take the card no longer than that. If each had to wait for Python, much of the step would
@@ -422,48 +616,53 @@ them. The script stays as it is:
 
 ```python
 import komorebi_nn
+
 komorebi_nn.mesh([0, 1])
 ```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-two-dark.svg">
-  <img src="docs/images/cards-two-light.svg" width="100%" alt="Two cards as one device: a batch split, the parameters on both.">
+  <img src="docs/images/cards-two-light.svg" width="100%" alt="Two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, with four links between the cards. Each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-sum-dark.svg">
-  <img src="docs/images/cards-sum-light.svg" width="100%" alt="Each card adds up half of the gradients and gives it back.">
+  <img src="docs/images/cards-sum-light.svg" width="100%" alt="The sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32, and sends the sums back.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-crossing-dark.svg">
-  <img src="docs/images/cards-crossing-light.svg" width="100%" alt="What crosses between the cards in a step.">
+  <img src="docs/images/cards-crossing-light.svg" width="100%" alt="The operators of a step that exchange between the cards: one exchange sums the gradients of all weights and is most of the bytes, the others gather small tensors.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-parts-dark.svg">
-  <img src="docs/images/cards-parts-light.svg" width="100%" alt="Where the time of a step goes on one card and on two.">
+  <img src="docs/images/cards-parts-light.svg" width="100%" alt="Where the time of a step goes on one card and on two: the work on the images is nearly halved, the norm, AdamW and the average take about a millisecond on one card and on two, and the exchanges about one. A step of 4 images on two cards waits for Python for a third of its time.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-gain-dark.svg">
-  <img src="docs/images/cards-gain-light.svg" width="100%" alt="How much faster two cards are than one.">
+  <img src="docs/images/cards-gain-light.svg" width="100%" alt="Two cards against one: 1.85 times as fast with 512 images, less for smaller batches, and almost nothing gained with 32.">
 </picture>
 
 *Two cards, joined by four links, on the same training step: each takes half of the images, and the gradients of all
 weights cross in one sum. A large batch is 1.85 times as fast on two cards; a small one gains nothing, because Python
 sets the pace.*
 
+*The parts of a step are timed with the profile on, the gains are medians without it. In the parts, the bars of 128 and of
+4 images have one scale, those of 512 their own.*
+
 **Nobody says how to split.** Before each call the device compares the ways to share it: every card doing all of it, or
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the
 least time. A large batch is split along its images. The parameters stay on both cards, because every image needs them.
 Tensors below 4 MiB are not split: each card works on all of them, because half of so short a call saves less than the
 second card's commands cost. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
-by hand, and `placement(x)` says where one is.
+by hand, and `placement(x)` says where one is, in the words of the figure.
 
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their sum.
 The device does not add them at once. It notes that the tensor is a sum still to be made, and makes it when somebody
-reads the number, for all such tensors in one go. In this training that is the clip: autocast has turned each weight's
+reads the number, for all such tensors in one go. Adding two such gradients, scaling one or casting it needs no exchange:
+each card works on its own part. In this training that is the clip: autocast has turned each weight's
 gradient back into float32 by then, which works on each card's part. So the gradients of the weights cross in one
 exchange, and the loss in a second, very small one. Together they keep the cards busy for less than a millisecond.
 
@@ -473,8 +672,7 @@ the gradients, AdamW and the average, takes about 1 ms on one card and on two, s
 get faster. It has as many calls to give whatever the batch, and how long that takes depends on what else the host does:
 a step of 4 images took 19 ms on two cards, and for 6 of them the cards waited for Python. With 32 images one card
 needs 22 ms, and three runs on two cards took 20 to 21, so there is next to nothing to gain. With 128 images it is 66
-against
-41 ms.
+against 41 ms.
 
 Random numbers do not depend on how many cards there are, and a sum is made in float32 and rounded once, so a training
 on two cards should end where it ends on one. Should. How would one know?
@@ -486,22 +684,22 @@ from the smallest to the largest:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-samples-dark.svg">
-  <img src="docs/images/right-samples-light.svg" width="100%" alt="Torch's samples of every operator on the cards.">
+  <img src="docs/images/right-samples-light.svg" width="100%" alt="Torch's own samples of every operator as a bar: 38,738 ran on the cards and none is wrong; 22,081 are refused by name.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-errors-dark.svg">
-  <img src="docs/images/right-errors-light.svg" width="100%" alt="The error of single calls against float64.">
+  <img src="docs/images/right-errors-light.svg" width="100%" alt="The error of single calls against float64 on a logarithmic axis. The card's norms, sums and gelu lie on bfloat16's own rounding, its convolutions, products and attention above it; a V100's in float16 are lower, and TT-NN's are as far off as the card's or further.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-training-dark.svg">
-  <img src="docs/images/right-training-light.svg" width="100%" alt="A training on one card, on two and on a V100.">
+  <img src="docs/images/right-training-light.svg" width="100%" alt="The right answers of a classifier after each of five epochs, on one card, on two and on a V100: curves that lie on each other and end at 62 to 63 percent.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-picture-dark.svg">
-  <img src="docs/images/right-picture-light.svg" width="100%" alt="One SDXL picture drawn four times.">
+  <img src="docs/images/right-picture-light.svg" width="100%" alt="One SDXL picture, a red gate in an autumn lake, drawn four times from the same noise, with two details and the difference from the V100's in float32: 4.7 of 255 for the card in bfloat16, 3.0 for the V100 in bfloat16, 0.8 in float16. In bfloat16 bars of the gate are missing on both devices.">
 </picture>
 
 *None of the samples is wrong, single calls are off by one to four times bfloat16's rounding, a training ends where a
@@ -511,20 +709,28 @@ V100's does, and a picture is 4.7 of 255 from the float32 one, where a V100's in
 ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were
 compared with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding.
 Another 22,081 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner among
-the shapes it has, and only there: two wrong gradients got through, and were [repaired
-later](#what-it-does-not-do-yet).
+the shapes it has, and only there: wrong gradients got through three times, and were [repaired
+later](docs/internals/changes.md#wrong-gradients-in-earlier-builds).
 
 **One call, to the last bit it has.** The samples allow a tolerance, so an error that is small everywhere and always
 points the same way would pass. Larger calls are therefore held against float64. Norms, sums and maps are as near as
 bfloat16 can write the answer down. A product is off by 2.6 times that and a convolution by twice, because two passes of
-the matrix unit leave a product's last bits out; an attention by up to 3.7 times. TT-NN's are as far off or further.
+the matrix unit leave a product's last bits out; an attention by up to 3.7 times. TT-NN's are as far off or further. The
+figure shows the rms of the difference over the rms of the answer, TT-NN's at its fastest setting for the shape.
 `numerics(fidelity="HiFi3")` adds the third pass where that matters.
 
 **A whole training.** What is left could still add up over steps. So the same script,
 [classifier.py](examples/classifier.py), a vision transformer on CIFAR-10, trains on a card, on two and on a V100, and
 each is asked about images it has not seen. After five epochs 62.8 % of the answers are right on one card and 62.9 % on
 the V100. It is one run each: an earlier one on one card was up to 2.2 points away from this one in the first three
-epochs.
+epochs. The loss in the figure is the one after the fifth epoch.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/learned-dark.svg">
+  <img src="docs/images/learned-light.svg" width="100%" alt="Two strips of four small pictures, a red car, a horse, a boat and a truck, drawn by the example's network after a longer training: one trained on the card, one on a V100. They are nearly the same pictures.">
+</picture>
+
+*Drawn by the network of `examples/diffusion.py` after a longer training, on the card and on a V100, both in bfloat16.*
 
 **A whole model.** SDXL draws a picture in 28 steps, each on the result of the one before, from the same noise on every
 device. The reference is a V100 in float32. A pixel of the card's picture in bfloat16 is 4.7 of 255 away from it on
@@ -558,12 +764,15 @@ are here too. All of it, with the commands, the versions and the machine's load:
 | ResNet-18, 11.2 M | 128 images | 19.5 | – | **18.9** | 1.03 |
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/results-models-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/results-models-tall-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
-  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 181 ms on one card and 299 on a V100, the VAE 174 and 262, ViT-B/16 on 32 images 19.0 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 65.8 ms on one card, 40.8 on two, 60.8 on the V100; of 32.6 M 184, 109 and 178; a vision transformer 25.7, 17.8 and 26.0, a language model 27.7, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
+  <img src="docs/images/results-models-light.svg" width="100%" alt="Three panels of bars. One step forward: the SDXL U-Net takes 181 ms on one card and 299 on a V100, the VAE 174 and 262, ViT-B/16 on 32 images 19.0 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 65.8 ms on one card, 40.8 on two, 60.8 on the V100; of 32.6 M 184, 109 and 178; a vision transformer 25.7, 17.8 and 26.0, a language model 27.7, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
 </picture>
 
 *A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward,
-the clipping and AdamW. A dash: not measured yet.*
+the clipping and AdamW under `torch.autocast`. Ours are medians of 40 or 100 steps, each waited for, and of three such
+runs in training; the V100's of 10 and 20. A dash: not measured yet.*
 
 One card is ahead on the SDXL models and on ViT-B/16. In training it is even with a V100 on the vision transformer, 3 %
 behind on the larger diffusion transformer and on ResNet-18, 7 % on the language model and 8 % on the small diffusion
@@ -663,12 +872,10 @@ the optimizer and the averaged weights are elementwise arithmetic.
 
 | | |
 |---|---|
-| Repaired on 2026-12-25 | builds from before gave wrong gradients, without an error, in two cases. Layer, group and batch norm at some shapes: the weight's gradient of a layer norm at `[7, 1, 300]`, the input's of a batch norm on large images. And attention with dropout, once more than 16 million random numbers had been drawn: the gradient dropped other weights than the output. If a training of yours used one of these, update and train it again |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers; of torchvision, `roi_pool`, `ps_roi_align`, `ps_roi_pool` and `deform_conv2d` |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
-| Repaired on 2026-12-26 | builds from before gave attention's gradients for queries and keys wrong, without an error, where tokens are much alike: in the third step of a ViT-H/16 from random weights the last block's queries' gradient was 240 % off, now 4 % (9 % on the CPU in bfloat16). If a training of yours may have met this, update and train it again |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
-| Slow so far | attention in float32, attention with heads wider than 640 or a mask that learns, `grid_sample`, a loss of images with the classes at dim 1, the first call with a new shape, max pooling in float32 |
+| Slow so far | attention in float32 or with heads 1,024 wide, `grid_sample`, a loss of images with the classes at dim 1, the first call with a new shape, max pooling in float32 |
 | Cards | one or two Blackhole P150A |
 | Install | from source; no wheel on PyPI yet |
 

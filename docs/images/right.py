@@ -35,7 +35,7 @@ TIMES = 8  # what a difference is multiplied by, to be seen
 
 def panel_samples(s, y):
     """Torch's samples as one bar, and the line that compares."""
-    c, height = s.c, 158
+    c, height = s.c, 136
     runs, refused, rounded = measured.SAMPLES
     panel_frame(
         s,
@@ -67,14 +67,6 @@ def panel_samples(s, y):
         ),
         limit=END,
     )
-    s.text(
-        LEFT,
-        y + height - 12,
-        f"In {rounded} of them a sum cancels almost to zero, and bf16's rounding is"
-        " what is left.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -87,7 +79,7 @@ def panel_errors(s, y):
         if row["Operator"].startswith(measured.ERRORS_SHOWN)
     ]
     each, top = 23, y + 62
-    height = 62 + each * len(rows) + 62
+    height = 62 + each * len(rows) + 62 - 20
     panel_frame(
         s,
         y,
@@ -130,20 +122,12 @@ def panel_errors(s, y):
                 f'fill="{c[hue][0]}"/>',
                 2,
             )
-    s.text(
-        LEFT,
-        y + height - 12,
-        "The rms of the difference over the rms of the answer. TT-NN at its fastest"
-        " setting for the shape.",
-        12,
-        c["mute"],
-    )
     return height
 
 
 def panel_training(s, y):
     """Right answers after each epoch, drawn and written."""
-    c, height = s.c, 234
+    c, height = s.c, 212
     panel_frame(
         s,
         y,
@@ -189,14 +173,6 @@ def panel_training(s, y):
         for epoch, share in enumerate(shares):
             s.text(text + 172 + 44 * epoch, ry, f"{share:.1f}", 12, anchor="end")
         s.text(END, ry, f"{loss:.4f}", 12, None, True, anchor="end")
-    s.text(
-        LEFT,
-        y + height - 12,
-        "Images the training has not seen; one run each. The loss is the one after the"
-        " fifth epoch.",
-        12,
-        c["mute"],
-    )
     return height
 
 

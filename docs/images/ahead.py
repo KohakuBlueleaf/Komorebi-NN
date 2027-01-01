@@ -33,7 +33,7 @@ def lane(s, y, high, name, note=None):
     """A line's name and its ground."""
     s.text(LEFT, y + high / 2 + (4 if note is None else -2), name, 12, None, True)
     if note:
-        s.text(LEFT, y + high / 2 + 13, note, 11, s.c["mute"])
+        s.text(LEFT, y + high / 2 + 13, note, 12, s.c["mute"])
     s.rect(X, y, END - X, high, s.c["cell"], rx=0)
 
 
@@ -50,7 +50,7 @@ def curve(s, y, high, values, most, hue):
 def panel_step(s, y):
     """The whole step."""
     c, scale = s.c, (END - X) / measured.STEP_MS
-    height = 386
+    height = 366
     said = (
         f"one training step: {measured.STEP_CALLS:,} calls, {measured.STEP_MS:.0f} ms"
     )
@@ -106,14 +106,6 @@ def panel_step(s, y):
         at = X + ms * scale
         s.line(at, base, at, base + 5, c["mute"], 1, head=False)
         s.text(at, base + 18, f"{ms} ms", 12, c["mute"], anchor="middle")
-    s.text(
-        LEFT,
-        y + height - 12,
-        f"Of the {measured.STEP_MS:.0f} ms the cores stand still for Python"
-        f" {measured.WAITED_FOR_PYTHON_MS:.2f}.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -136,7 +128,7 @@ def panel_spent(s, y):
     """The step by family, and one call of some beside a V100."""
     c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
     each, top = 31, y + 66
-    height = 66 + each * len(measured.ONE_CALL) + 28
+    height = 66 + each * len(measured.ONE_CALL) + 28 - 20
     said = "half of the step is maps; the card is quicker at products"
     panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
     s.text(LEFT, top - 14, f"where the {measured.STEP_MS:.0f} ms go", 12, None, True)
@@ -164,7 +156,7 @@ def panel_spent(s, y):
         ours, _, theirs = measured.OPERATORS_US[row]
         ry, times = top + each * k, theirs / ours
         s.text(x, ry + 9, name, 12)
-        s.text(x, ry + 21, sizes, 11, c["mute"])
+        s.text(x, ry + 21, sizes, 12, c["mute"])
         wide = 24 * (times if times > 1 else 1 / times)
         hue = c[FAMILY[family]][0]
         if times > 1:
@@ -183,14 +175,6 @@ def panel_spent(s, y):
         1.4,
         head=False,
     )
-    s.text(
-        LEFT,
-        y + height - 10,
-        f"In {measured.NOTHING_RAN_MS} ms no kernel runs. The card in bf16, the V100 in"
-        " fp16, the fastest format it has in hardware.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -202,7 +186,7 @@ def panel_calls(s, y):
     order = sorted(range(len(calls)), key=lambda i: calls[i][3])
     lanes = dict(zip(order, rows_of([calls[i] for i in order]), strict=True))
     count, high = max(lanes.values()) + 1, 25
-    height = 176 + count * high
+    height = 176 + count * high - 20
     said = f"{len(calls)} calls closer: what does not wait runs beside the others"
     panel_frame(s, y, height, said, f"calls {FIRST} to {FIRST + 30}", X280)
     python, cores = y + 44, y + 118
@@ -219,7 +203,7 @@ def panel_calls(s, y):
         if e - b > 15:
             name = str(FIRST + i)
             bold = FIRST + i in shown
-            s.text((b + e) / 2, ry + 16, name, 11, c["ink"], bold, anchor="middle")
+            s.text((b + e) / 2, ry + 16, name, 12, c["ink"], bold, anchor="middle")
     gave = calls[-1][2] / 1e3
     s.text(X + gave * 1e3 * scale + 12, python + 15, f"given in {gave:.1f} ms", 12)
     base = cores + count * high
@@ -227,14 +211,6 @@ def panel_calls(s, y):
         at = X + ms * 1e3 * scale
         s.line(at, base, at, base + 5, c["mute"], 1, head=False)
         s.text(at, base + 18, f"{ms} ms", 12, c["mute"], anchor="middle")
-    s.text(
-        LEFT,
-        y + height - 12,
-        "The casts of a layer's weights read nothing that is being made: they run long"
-        " before their product.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -272,7 +248,7 @@ def panel_waits(s, y):
         hue = FAMILY[LETTER[letter]]
         ry = table + k * each
         s.rect(LEFT, ry + 3, 26, 16, c[hue][0], rx=3)
-        s.text(LEFT + 13, ry + 15, str(number), 11.5, c["ink"], True, anchor="middle")
+        s.text(LEFT + 13, ry + 15, str(number), 12, c["ink"], True, anchor="middle")
         name = SHORT.get(name, name.strip("_"))
         s.text(LEFT + 32, ry + 15, name, 12, mono=True)
         for i in range(count):

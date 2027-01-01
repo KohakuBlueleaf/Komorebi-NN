@@ -35,7 +35,7 @@ LINES = 11  # of the list, for a command of 106 words
 def panel_way(s, y):
     """The line, and the four hands it passes on the host."""
     c = s.c
-    height = 232
+    height = 208
     panel_frame(
         s,
         y,
@@ -64,8 +64,8 @@ def panel_way(s, y):
         x = LEFT + k * (wide + gap)
         s.rect(x, y + 68, wide, 62, c["bg"], c[hue][0], rx=5, sw=1.5)
         s.text(x + 10, y + 85, name, 12, c[hue][0] if hue != "g" else c["fg"], True)
-        s.text(x + 10, y + 102, does, 11.5)
-        s.text(x + 10, y + 119, code, 11.5, c["mute"], mono=True)
+        s.text(x + 10, y + 102, does, 12)
+        s.text(x + 10, y + 119, code, 12, c["mute"], mono=True)
         if k:
             s.line(x - gap + 2, y + 99, x - 3, y + 99, "g")
     # one call's time on the host, to scale
@@ -95,14 +95,6 @@ def panel_way(s, y):
                 anchor="middle",
             )
         x += us * scale
-    s.text(
-        LEFT,
-        y + height - 14,
-        f"A shape seen for the first time is planned in {FIRST / 1000:.1f} ms; "
-        "from then on its plan is looked up.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -112,7 +104,7 @@ def words(s, x, y, first, count):
         differs = first + i in measured.WORDS_THAT_DIFFER
         fill, edge = ("a", "a") if differs else ("g", "g")
         fill = s.c["a"][0] if differs else s.c["g"][1]
-        s.rect(x + i * 14, y, 11.5, 12, fill, s.c[edge][0], rx=2, sw=0.7)
+        s.rect(x + i * 14, y, 12, 12, fill, s.c[edge][0], rx=2, sw=0.7)
 
 
 def panel_words(s, y):
@@ -141,7 +133,7 @@ def panel_words(s, y):
         ("bias", "the same", 54, 18, None, None),
         (
             "the whole",
-            "rows, columns, channels in tiles",
+            "rows, columns, channels",
             72,
             9,
             "tile rows",
@@ -180,7 +172,7 @@ def panel_words(s, y):
             tuple(f"{k['out']:,}" for k in kept),
         ),
     ]
-    height = 74 + 20 * len(rows) + 30
+    height = 74 + 20 * len(rows) + 30 - 20
     count = len(measured.WORDS_THAT_DIFFER)
     panel_frame(
         s,
@@ -200,20 +192,12 @@ def panel_words(s, y):
         if k % 2 == 0:
             s.rect(BOX_X + 1, ry, BOX_W - 2, 20, c["bg"], rx=0)
         s.text(LEFT, ry + 14, part, 12, None, True)
-        s.text(LEFT + 96, ry + 14, what, 11.5, c["mute"])
+        s.text(LEFT + 96, ry + 14, what, 12, c["mute"])
         words(s, at, ry + 4, first, many)
         if field:
-            s.text(name, ry + 14, field, 11.5, c["mute"])
+            s.text(name, ry + 14, field, 12, c["mute"])
             s.text(one, ry + 14, values[0], 12, anchor="end")
             s.text(two, ry + 14, values[1], 12, c["a"][0], True, anchor="end")
-    s.text(
-        LEFT,
-        y + height - 12,
-        "The kernel reads its sizes from these words. None is a constant of its code,"
-        " so no shape needs a build.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -251,7 +235,7 @@ def memory(s, x, y, w):
         fill, edge = (c[hue][1], c[hue][0]) if hue else ("none", c["line"])
         s.rect(at, y, wide - 1, 26, fill, edge, rx=2, dash=None if hue else "3 3")
         if name:
-            s.text(at + wide / 2, y + 17.5, name, 11.5, anchor="middle")
+            s.text(at + wide / 2, y + 17.5, name, 12, anchor="middle")
         at += wide
     code = (whole - room) * scale
     s.line(x, y + 27, x, y + 44, c["line"], 1, head=False)
@@ -260,12 +244,12 @@ def memory(s, x, y, w):
     px, py = x, y + 68
     for name, family in FAMILIES:
         hue, runs = FAMILY[family], name == "product"
-        wide = width(name, 11.5, runs) + 11
+        wide = width(name, 12, runs) + 11
         if px + wide > x + w:
             px, py = x, py + 23
         s.rect(px, py, wide, 19, c[hue][0 if runs else 2], c[hue][0], rx=9)
         ink = c["ink"] if runs else c["fg"]
-        s.text(px + wide / 2, py + 13.5, name, 11.5, ink, runs, anchor="middle")
+        s.text(px + wide / 2, py + 13.5, name, 12, ink, runs, anchor="middle")
         px += wide + 4
     return py + 19
 
@@ -284,7 +268,7 @@ def panel_card(s, y):
         tile=tile,
         heads=False,
     )
-    height = frag.bottom + 54 - y
+    height = frag.bottom + 16 - y
     panel_frame(
         s, y, height, "the card takes it from there", "queue/thread/queue.c", "a"
     )
@@ -370,26 +354,13 @@ def panel_card(s, y):
     )
     s.text(x, top - 6, "core 71's memory, 1.5 MB", 12, c["a"][0], True)
     memory(s, x, top + 4, END - x)
-    for k, line in enumerate(
-        (
-            (
-                "The thread needs nothing from Python: up to 2,048 lines of calls stand"
-                " in the list already. A product's 120 cores"
-            ),
-            (
-                "start together. Calls that need fewer cores run beside each other,"
-                " eight at most, when none waits for another."
-            ),
-        )
-    ):
-        s.text(LEFT, frag.bottom + 24 + 18 * k, line, 12, c["mute"])
     return height
 
 
 def panel_scale(s, y):
     """Every time of the chapter on one logarithmic axis."""
     c = s.c
-    height = 208
+    height = 166
     panel_frame(
         s,
         y,
@@ -416,7 +387,7 @@ def panel_scale(s, y):
     ):
         x = at(10**power)
         s.line(x, axis - 4, x, axis + 4, c["rule"], 1.2, head=False)
-        s.text(x, axis + 19, name, 11.5, c["mute"], anchor="middle")
+        s.text(x, axis + 19, name, 12, c["mute"], anchor="middle")
     empty = sum(us for name, us in measured.QUEUE_US.items() if name != "line")
     marks = [
         (AGAIN, "a", "its plan, looked up", f"{AGAIN} µs", 0),
@@ -435,26 +406,10 @@ def panel_scale(s, y):
         x, ty = at(us), y + (92 if low else 52)
         s.line(x, ty + 6, x, axis - 6, c[hue][0], 1.4, head=False)
         s.add(f'<circle cx="{x:.1f}" cy="{axis}" r="5.5" fill="{c[hue][0]}"/>', 2)
-        last = us > 5000  # no room behind it
+        last = us in (empty, sum(NEW) / 2)  # no room behind it
         side = {"anchor": "end"} if last else {}
         s.text(x - 5 if last else x + 5, ty - 2, name, 12, **side)
         s.text(x - 5 if last else x + 5, ty + 14, value, 12, c[hue][0], True, **side)
-    s.text(
-        LEFT,
-        y + 176,
-        f"The cards compile nothing for a new shape; the host searches for its cut,"
-        f" {FIRST / 1000:.1f} ms of that first call.",
-        12,
-        c["mute"],
-    )
-    s.text(
-        LEFT,
-        y + 194,
-        f"The whole model forward with 160 images: {WHOLE[0]:.0f} ms the first time,"
-        f" {WHOLE[1]:.0f} ms the second.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -483,4 +438,6 @@ FIGURES = {
 
 
 if __name__ == "__main__":
-    write_panels(FIGURES)
+    write_panels(
+        {k: v for k, v in FIGURES.items() if k not in ("call-way", "call-card")}
+    )

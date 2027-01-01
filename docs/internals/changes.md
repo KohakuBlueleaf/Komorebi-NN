@@ -70,6 +70,18 @@ over: the tinygrad device, the command line tools.
   After its first step a convolution's weight lies on the card as its gradient does, which no script sees.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
+## Wrong gradients in earlier builds
+
+These builds gave wrong gradients without an error. If a training of yours used one of these cases, update and train again.
+
+- Before 2026-12-25: layer, group and batch norm at some shapes, such as the weight's gradient of a layer norm at
+  `[7, 1, 300]` and the input's of a batch norm on large images.
+- Before 2026-12-25: attention with dropout, once more than 16 million random numbers had been drawn. The gradient dropped
+  other weights than the output.
+- Before 2026-12-26: attention's gradients for queries and keys where tokens are much alike. In the third step of a
+  ViT-H/16 from random weights the last block's queries' gradient was 240 % off; now it is 4 %, and 9 % on the CPU in
+  bfloat16.
+
 ## Different from the CPU, on purpose
 
 - float16 is held as bfloat16 and float64 as float32.

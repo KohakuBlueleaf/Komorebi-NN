@@ -25,7 +25,7 @@ A, K, B, OUT = "l", "k", "e", "a"  # a's rows, the sum, b's columns, the result
 ROW = 98  # an operator's height
 AX, AW = 330, 240  # a's row
 BX, BH = 634, 74  # b's column
-OX = 726  # the result
+OX = 708  # the result
 
 
 def shade(s, tap, taps):
@@ -84,7 +84,7 @@ def form(s, y, name, reads, called, taps, picture):
     c, middle = s.c, y + 42
     s.text(LEFT, y + 30, name, 12, None, True)
     s.text(LEFT, y + 47, reads, 12, c["mute"])
-    s.text(LEFT, y + 64, called, 11.5, c["mute"], mono=True)
+    s.text(LEFT, y + 64, called, 12, c["mute"], mono=True)
     picture(s, 168, y + 2)
     s.line(290, middle, AX - 8, middle, K)
     gap = 0 if taps > 9 else 1.5
@@ -109,7 +109,7 @@ def form(s, y, name, reads, called, taps, picture):
 def panel_form(s, y):
     """Four operators as one sum."""
     c = s.c
-    height = 62 + 4 * ROW + 28
+    height = 62 + 4 * ROW + 28 - 20
     panel_frame(
         s,
         y,
@@ -127,14 +127,6 @@ def panel_form(s, y):
         if n:
             s.line(LEFT, top - 4, END, top - 4, c["line"], 1, head=False)
         form(s, top, *spec)
-    s.text(
-        LEFT,
-        y + height - 12,
-        "The places under a convolution's window are laid end to end in row i. A table "
-        "says which rows of the input they are.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -302,7 +294,7 @@ def plain(s, frag, plan):
 def panel_core(s, y):
     """A core's three processors, its memory, and the lines that do it."""
     c, plan = s.c, measured.PLANS[0]
-    height = 372
+    height = 352
     panel_frame(
         s,
         y,
@@ -332,7 +324,7 @@ def panel_core(s, y):
         place[name] = (x, w)
         s.rect(x, top, w - 1.5, 40, c[hue][1 if hue != "g" else 1], c[hue][0], rx=3)
         s.text(x + w / 2, top + 17, title, 12, None, True, anchor="middle")
-        s.text(x + w / 2, top + 33, size, 11.5, c["mute"], anchor="middle")
+        s.text(x + w / 2, top + 33, size, 12, c["mute"], anchor="middle")
     s.text(
         LEFT,
         top + 56,
@@ -372,7 +364,7 @@ def panel_core(s, y):
         s.rect(x, y + 38, w, 62, c["bg"], c[hue][0], rx=5, sw=1.6)
         s.text(x + 10, y + 55, name, 12, c[hue][0], True)
         s.text(x + 10, y + 73, does, 12)
-        s.text(x + 10, y + 90, how, 11.5, c["mute"])
+        s.text(x + 10, y + 90, how, 12, c["mute"])
 
     def mid(name, part=0.5):
         x, w = place[name]
@@ -449,21 +441,13 @@ def panel_core(s, y):
         ),
     ]
     code_rows(s, LEFT + 10, y + 236, OUT, rows, limit=END)
-    s.text(
-        LEFT,
-        y + height - 12,
-        "Four chunks of two channel tiles make a block of 9 x 8 tiles; three blocks"
-        " make the core's part.",
-        12,
-        c["mute"],
-    )
     return height
 
 
 def panel_plot(s, y):
     """Time against multiplications, with the matrix units' own bound."""
     c = s.c
-    height = 350
+    height = 330
     panel_frame(
         s,
         y,
@@ -522,22 +506,14 @@ def panel_plot(s, y):
         s.write(px, py + 4, str(k + 1), 12, c["ink"], True, False, "middle", 2)
         ry = y + 72 + 36 * k
         s.rect(table, ry - 12, 17, 17, c[hue][0], rx=8.5)
-        s.text(table + 8.5, ry + 1, str(k + 1), 11.5, c["ink"], True, anchor="middle")
+        s.text(table + 8.5, ry + 1, str(k + 1), 12, c["ink"], True, anchor="middle")
         s.text(table + 24, ry + 1, name, 12, None, True)
-        s.text(table + 24, ry + 16, shape or "matrix product", 11.5, c["mute"])
+        s.text(table + 24, ry + 16, shape or "matrix product", 12, c["mute"])
         s.text(END - 62, ry + 1, f"{us:,}", 12, None, True, anchor="end")
         s.text(
             END, ry + 1, f"{100 * work / speed / us:.0f} %", 12, c["mute"], anchor="end"
         )
     s.text(table, y + 262, "Called from torch, an image channels last.", 12, c["mute"])
-    s.text(
-        LEFT,
-        y + height - 10,
-        "The bound: 2,048 multiplications a cycle and core, two passes for a bf16 "
-        "product, 120 cores at 1,350 MHz.",
-        12,
-        c["mute"],
-    )
     return height
 
 

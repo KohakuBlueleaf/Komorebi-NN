@@ -42,7 +42,7 @@ def panel_two(s, y):
         for k in range(2)
     ]
     bottom = frags[0].bottom
-    height = bottom + 152 - y
+    height = bottom + 152 - y - 20
     said = "the batch is split; every parameter is on both"
     panel_frame(s, y, height, said, "examples/diffusion.py", LINK)
     code_rows(
@@ -92,7 +92,7 @@ def panel_two(s, y):
         for i, index in enumerate((118, 119)):
             px, py, w, h = frag.box(*core_at(index))
             s.rect(px, py, w, h, c["bg"], c["fg"], rx=3, sw=1.6)
-            s.text(px + w / 2, py + 14, f"L{i}", 11, c["fg"], True, anchor="middle")
+            s.text(px + w / 2, py + 14, f"L{i}", 12, c["fg"], True, anchor="middle")
     for link in range(4):  # each link core holds two
         core, side = divmod(link, 2)
         ends = []
@@ -115,14 +115,6 @@ def panel_two(s, y):
             s.rect(frag.x, ry, 216, 20, c[hue][1], c[hue][0], rx=3)
             s.text(frag.x + 8, ry + 14, what, 12)
             s.text(frag.x + 226, ry + 14, placed, 12, None, mono=True)
-    s.text(
-        LEFT,
-        y + height - 12,
-        "The words are those of placement(x). Core 117 names the pages of an exchange,"
-        " the link cores L0 and L1 carry them.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -137,7 +129,7 @@ def pages(s, x, y, hues, side=13):
 def panel_sum(s, y):
     """The gradients' sum: half to the other card, added, and back."""
     c = s.c
-    height = 268
+    height = 248
     said = "each card adds up half of the gradients and gives it back"
     panel_frame(s, y, height, said, "bridge/card/memory.cpp", LINK)
     each = 250
@@ -182,21 +174,13 @@ def panel_sum(s, y):
         ),
         limit=END,
     )
-    s.text(
-        LEFT,
-        y + height - 12,
-        "Adding two such gradients, scaling one or casting it to fp32 needs no"
-        " exchange: each card works on its terms.",
-        12,
-        c["mute"],
-    )
     return height
 
 
 def panel_crossing(s, y):
     """Which operators exchange, and how much."""
     c, rows = s.c, measured.EXCHANGED
-    height = 76 + 21 * len(rows) + 20
+    height = 76 + 21 * len(rows) + 20 - 20
     count, sent = (sum(row[k] for row in rows) for k in (3, 4))
     said = f"what crosses in a step: {sent:.0f} MB in {count} exchanges"
     panel_frame(s, y, height, said, "docs/measure/exchanges.py", LINK)
@@ -215,14 +199,6 @@ def panel_crossing(s, y):
         wide = (END - left - 40) * size / most
         s.rect(left, ry - 11, wide, 14, c[LINK][0], rx=2)
         s.text(left + 8 + wide, ry, f"{size:.1f}", 12)
-    s.text(
-        LEFT,
-        y + height - 10,
-        "The clip is the first to read the weights' gradients, so it sums them all."
-        " 7.4 M parameters, 128 images.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -254,7 +230,7 @@ def panel_parts(s, y):
     """Where a step's time goes on one card and on two, and with next to no images."""
     c = s.c
     each = 82
-    height = 40 + each * len(measured.SHARED_OUT) + 57 + 52
+    height = 40 + each * len(measured.SHARED_OUT) + 57 + 52 - 20
     said = "the images are shared out, the parameters and Python are not"
     panel_frame(s, y, height, said, "docs/measure/steps.py --shares", LINK)
     room = END - LEFT - 150
@@ -269,17 +245,9 @@ def panel_parts(s, y):
     spent(s, top + 22, "two cards", measured.FOUR_IMAGES, scale)
     x, ky = LEFT, y + height - 39
     for name, hue in KINDS:
-        s.rect(x, ky, 11, 11, c[hue][0], rx=2)
+        s.rect(x, ky, 12, 11, c[hue][0], rx=2)
         s.text(x + 16, ky + 10, name, 12)
         x += 36 + width(name)
-    s.text(
-        LEFT,
-        y + height - 10,
-        "Timed with the profile on. The bars of 128 and of 4 images have one scale,"
-        " those of 512 their own.",
-        12,
-        c["mute"],
-    )
     return height
 
 
@@ -287,7 +255,7 @@ def panel_gain(s, y):
     """The time of a step on one card and on two, and one over the other."""
     c, rows = s.c, measured.GAIN
     each, top = 25, y + 68
-    height = 68 + each * len(rows) + 46
+    height = 68 + each * len(rows) + 46 - 20
     most = max(one / two for *_, one, two in rows)
     said = f"large batches gain up to {most:.2f} times, small ones nothing"
     panel_frame(s, y, height, said, "examples/", LINK)
@@ -330,14 +298,6 @@ def panel_gain(s, y):
             anchor="end",
         )
     runs, least, most = measured.SMALL_SPREAD
-    s.text(
-        LEFT,
-        y + height - 12,
-        f"Medians without the profile. With 32 images the host decides: {runs} runs on"
-        f" two cards took {least} to {most} ms.",
-        12,
-        c["mute"],
-    )
     return height
 
 

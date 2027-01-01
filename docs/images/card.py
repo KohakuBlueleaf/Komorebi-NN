@@ -86,9 +86,10 @@ class Svg:
         c = self.c
         heads = "".join(
             f'<marker id="h{name}" viewBox="0 0 10 10" refX="8" refY="5" '
-            f'markerWidth="{HEAD}" markerHeight="{HEAD}" markerUnits="userSpaceOnUse" '
-            f'orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="{c[name][0]}" '
-            f'stroke="{c[name][0]}" stroke-width="1.5" stroke-linejoin="round"/></marker>'
+            f'markerWidth="{HEAD}" markerHeight="{HEAD}" '
+            f'markerUnits="userSpaceOnUse" orient="auto-start-reverse">'
+            f'<path d="M1,1 L9,5 L1,9 z" fill="{c[name][0]}" stroke="{c[name][0]}" '
+            f'stroke-width="1.5" stroke-linejoin="round"/></marker>'
             for name in self.markers
         )
         glyphs = "".join(
@@ -122,8 +123,9 @@ class Svg:
         x -= {"start": 0, "middle": 0.5, "end": 1}[anchor] * width(s, size, bold, mono)
         scale = size / face(bold, mono)[2]
         self.add(
-            f'<g transform="translate({x:.1f} {y:.1f}) scale({scale:.5f} {-scale:.5f})" '
-            f'fill="{fill}">{outline(s, bold, mono, self.glyphs)}</g>',
+            f'<g transform="translate({x:.1f} {y:.1f}) '
+            f'scale({scale:.5f} {-scale:.5f})" fill="{fill}">'
+            f"{outline(s, bold, mono, self.glyphs)}</g>",
             layer,
         )
 
@@ -355,12 +357,12 @@ def code_rows(s, x, y, colour, rows, limit=LIMIT, box_right=RIGHT):
     return y
 
 
-def panel_frame(s, y, height, title, examples, colour):
+def panel_frame(s, y, height, title, examples, colour, wide=BOX_W):
     """A panel's box, its title and, at its right, where its lines are from."""
     c = s.c
-    s.rect(BOX_X, y, BOX_W, height, c["box"], c[colour][0], rx=16, sw=1.75, layer=0)
+    s.rect(BOX_X, y, wide, height, c["box"], c[colour][0], rx=16, sw=1.75, layer=0)
     s.text(BOX_X + 14, y + 23, title, 15, c[colour][0], True)
-    s.text(BOX_X + BOX_W - 14, y + 22, examples, 12, c["mute"], anchor="end")
+    s.text(BOX_X + wide - 14, y + 22, examples, 12, c["mute"], anchor="end")
 
 
 def stack(s, panels, top=10, gap=10):
@@ -384,11 +386,13 @@ def card_tiles(s, frag, hot=None, strong=(), soft=(), compact=False):
             px, py, w, h = frag.box(col, row)
             cx, cy = px + w / 2, py + h / 2
 
-            def label(text, ink, bold=False, cx=cx, cy=cy):
+            def label(text, ink, bold=False, cx=cx, cy=cy, w=w):
                 half = width(text, 12, bold) / 2
                 if compact and (
                     text.isdigit() or text in ("Eth", "PCIe", "ARC", "SEC")
                 ):
+                    return
+                if 2 * half > w:
                     return
                 if s.clear_of_marks((cx - half, cy - 7, 2 * half, 13)):
                     s.text(cx, cy + 4, text, 12, ink, bold, anchor="middle")

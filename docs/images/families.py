@@ -89,8 +89,8 @@ def cell(s, name, x, y, w, h):
             s.write(x + 12, y + 22 + 17 * k, line, 12, ink, not k, False, "start", 2)
         return
     if width(f"{title} {count}", 12, True) + 12 > w:
-        s.text(x + 5, y + 16, title, 11, ink, True)
-        s.text(x + 5, y + 30, str(count), 11, ink)
+        s.text(x + 5, y + 16, title, 12, ink, True)
+        s.text(x + 5, y + 30, str(count), 12, ink)
         return
     s.text(x + 8, y + 18, f"{title} {count}", 12, ink, True)
     for i, line in enumerate(some):
@@ -168,7 +168,7 @@ def small(s, x, y, name):
     c, hue = s.c, HUE[name]
     call, said, cores, us = HOW[name]
     s.rect(x, y, 379, 112, c["bg"], c["line"], rx=5)
-    columns = [9, 11, 12, 13, 14, 15, 16] if name == "exchange" else list(range(7))
+    columns = [9, 12, 12, 13, 14, 15, 16] if name == "exchange" else list(range(7))
     rows = [8, 9, 10, 11] if name == "exchange" else [2, 3, 4, 5]
     frag = Frag(s, x + 10, y + 16, columns, rows, 21, 19, False)
     if name == "exchange":
@@ -198,7 +198,7 @@ def small(s, x, y, name):
         for k, index in enumerate((118, 119)):
             px, py, w, h = frag.box(*core_at(index))
             s.rect(px, py, w, h, c["bg"], c["fg"], rx=3, sw=1.4)
-            s.text(px + w / 2, py + 14, f"L{k}", 11, c["fg"], True, anchor="middle")
+            s.text(px + w / 2, py + 14, f"L{k}", 12, c["fg"], True, anchor="middle")
     tx = x + 176
     title = SAID[name][0] if name in SAID else "exchanges"
     s.text(tx, y + 19, title.split(",")[0], 12.5, c[hue][0], True)
@@ -212,7 +212,7 @@ def small(s, x, y, name):
         bool(us),
         anchor="end",
     )
-    s.text(tx, y + 38, call, 11, mono=True)
+    s.text(tx, y + 38, call, 12, mono=True)
     for k, line in enumerate(said):
         s.text(tx, y + 58 + 17 * k, line, 12, c["mute"])
 

@@ -120,7 +120,7 @@ def panel_rows(s, y):
     for k in range(PLAN["keys"]):
         s.rect(gx + k * side, top + 18, side - 2, 24, c[KV][1], c[KV][0], rx=2)
         s.text(
-            gx + k * side + side / 2 - 1, top + 34, str(k), 11, None, anchor="middle"
+            gx + k * side + side / 2 - 1, top + 34, str(k), 12, None, anchor="middle"
         )
     s.text(gx, top + 11, "k and v, a block of 8 key tiles, 64 KB", 12, c[KV][0], True)
     for at, some in ((0, 3), (3, 3), (6, 2)):  # the steps through Dst
@@ -131,14 +131,14 @@ def panel_rows(s, y):
         ry = gy + row * side
         mine = core == cores[0]
         s.rect(x0 + 44, ry, side, side - 2, c[Q][1], c[Q][0], rx=2)
-        s.text(x0 + 40, ry + 16, f"q {row}", 11.5, c[Q][0], True, anchor="end")
+        s.text(x0 + 40, ry + 16, f"q {row}", 12, c[Q][0], True, anchor="end")
         for k in range(PLAN["keys"]):
             fill = c[S][1] if mine else c[S][2]
             s.rect(gx + k * side, ry, side - 2, side - 2, fill, c[S][0], rx=2, sw=0.7)
         s.line(gx + wide, ry + 11.5, gx + wide + 13, ry + 11.5, S, 1.6)
         s.rect(gx + wide + 16, ry, side, side - 2, c[S][0], rx=2)
         s.text(gx + wide + 47, ry + 16, str(core), 12, None, mine)
-    s.text(gx + wide + 47, gy - 8, "core", 12, c["mute"])
+    s.text(END + 8, gy - 8, "core", 12, c["mute"], anchor="end")
     s.text(gx + wide + 16, gy - 8, "out", 12, c[S][0], True)
     s.text(
         x0,
@@ -189,7 +189,7 @@ def panel_registers(s, y):
     end = tiles(s, LEFT + 12, row, ["s", "s", "s"], S)
     s.text(LEFT + 12, row + 60, "s = scale · q kᵀ", 12)
     s.line(end + 4, row + 22, end + 66, row + 22, S)
-    s.text(end + 35, row + 14, "in place", 11.5, c["mute"], anchor="middle")
+    s.text(end + 35, row + 14, "in place", 12, c["mute"], anchor="middle")
     second = end + 70
     end = tiles(s, second, row, ["p", "p", "p"], S, 0)
     s.text(second, row + 60, "p = 2^(s − t)", 12)
@@ -198,8 +198,8 @@ def panel_registers(s, y):
     # the sums in L1
     x = LEFT + 484
     s.line(LEFT + 422, row + 22, x - 6, row + 22, S)
-    s.text(LEFT + 453, row + 14, "× v, 1", 11.5, c["mute"], anchor="middle")
-    s.text(LEFT + 453, row + 39, "by L1", 11.5, c["mute"], anchor="middle")
+    s.text(LEFT + 453, row + 14, "× v, 1", 12, c["mute"], anchor="middle")
+    s.text(LEFT + 453, row + 39, "by L1", 12, c["mute"], anchor="middle")
     s.text(x, top + 17, "L1, fp32: the row's sums", 12, c["b"][0], True)
     end = tiles(s, x, row, ["Σ p v", "Σ p v", "Σ p"], "b")
     s.text(x, row + 60, "+= at every step", 12, c["mute"])
@@ -235,10 +235,10 @@ def panel_registers(s, y):
     stored = PLAN["heads"] * 256 * 256 * 2
     s.text(LEFT, ay, "all scores of this call, had they been stored", 12, c["mute"])
     s.text(END, ay, f"{stored / 1e6:.0f} MB in DRAM", 12, None, True, anchor="end")
-    s.rect(LEFT + 290, ay - 10, 380, 11, c["g"][0], rx=2)
+    s.rect(LEFT + 290, ay - 10, 380, 12, c["g"][0], rx=2)
     s.text(LEFT, ay + 22, "what a core keeps of a row instead", 12, c["mute"])
     s.text(END, ay + 22, "20 KB in L1", 12, c[S][0], True, anchor="end")
-    s.rect(LEFT + 290, ay + 12, 1.5, 11, c[S][0], rx=0)
+    s.rect(LEFT + 290, ay + 12, 1.5, 12, c[S][0], rx=0)
     s.text(
         LEFT + 298, ay + 22, "three tiles of sums, t before and after", 12, c["mute"]
     )
@@ -259,7 +259,7 @@ def panel_backward(s, y):
     for k in range(rows):
         s.rect(gx - 44, gy + k * side, 34, side - 2, c[Q][1], c[Q][0], rx=2)
     s.text(gx - 50, gy + high / 2 - 4, "q, g", 12, c[Q][0], True, anchor="end")
-    s.text(gx - 50, gy + high / 2 + 12, f"{rows} rows", 11.5, c["mute"], anchor="end")
+    s.text(gx - 50, gy + high / 2 + 12, f"{rows} rows", 12, c["mute"], anchor="end")
     for k in range(keys):
         s.rect(gx + k * side, gy - 32, side - 2, 24, c[KV][1], c[KV][0], rx=2)
     s.text(gx, gy - 40, "k, v: 8 key tiles", 12, c[KV][0], True)
@@ -340,7 +340,7 @@ def panel_backward(s, y):
         px, w = LEFT + at * scale, (after - at) * scale
         s.rect(px, top, w - 1.5, 40, c[hue][1], c[hue][0], rx=3)
         s.text(px + w / 2, top + 17, title, 12, None, True, anchor="middle")
-        s.text(px + w / 2, top + 33, size, 11.5, c["mute"], anchor="middle")
+        s.text(px + w / 2, top + 33, size, 12, c["mute"], anchor="middle")
     s.text(
         LEFT,
         top + 58,
@@ -365,7 +365,7 @@ def panel_times(s, y):
     """One kernel beside matmul, softmax and matmul, forward and backward."""
     c = s.c
     each = 58
-    height = 76 + each * len(measured.ATTENTION_US) + 24
+    height = 76 + each * len(measured.ATTENTION_US) + 24 - 20
     said = "one kernel beside matmul, softmax, matmul"
     panel_frame(s, y, height, said, "docs/measure/attention.py", S)
     columns = ((LEFT + 214, "forward"), (LEFT + 506, "the three gradients"))
@@ -387,14 +387,6 @@ def panel_times(s, y):
             s.rect(x, ry + 25, room, 17, c["g"][1], rx=2)
             s.text(x + room + 8, ry + 38, micro(more), 12, c["mute"])
             s.text(x + room - 6, ry + 38, f"{more / one:.0f} x", 12, None, anchor="end")
-    s.text(
-        LEFT,
-        y + height - 10,
-        "One P150A, bf16. Purple: one kernel. Grey: composed of three calls and more,"
-        " its bar always as long.",
-        12,
-        c["mute"],
-    )
     return height
 
 

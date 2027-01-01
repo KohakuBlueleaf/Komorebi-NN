@@ -26,8 +26,9 @@ def hues(ground, pale, fill, gems):
 
 
 # A hue is (line, fill, pale). The seven of the families were moved from the gems' own
-# shades until every two differ, for colour-blind readers too, by at least 8 in OKLab,
-# and each has 3 : 1 against the page. Words in a hue take its ink instead.
+# shades until every two differ in OKLab by 15, and for colour-blind readers by 8 (the
+# light carnelian and sage by 7): a figure also names what it colours. Each has about
+# 3 : 1 against the page. Words in a hue take its ink instead.
 LIGHT, LIGHT_INK = hues(
     "#fbfaf8",
     0.10,
@@ -54,7 +55,7 @@ DARK, DARK_INK = hues(
         ("a", ("#de4736", "#f7a48d")),
         ("m", ("#795dd8", "#c4bcf7")),
         ("w", ("#639dea", "#b5cdf5")),
-        ("b", ("#0e846f", "#8fd3c4")),
+        ("b", ("#08866f", "#8fd3c4")),
         ("r", ("#49b471", "#a8d5b5")),
         ("y", ("#ca8f12", "#f0cf8c")),
         ("p", ("#b577a7", "#e8c5e2")),

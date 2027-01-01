@@ -9,3 +9,6 @@ The scripts need `pip install fonttools` and two fonts, both under the SIL Open 
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (`JetBrainsMono-Regular.ttf`, `JetBrainsMono-Bold.ttf`).
 They are looked for in the system's font folders and in those of `FIGURE_FONTS`. Letters are drawn as outlines, so a
 reader needs neither.
+
+[usability.py](usability.py) draws what the README opens with, [mark.py](mark.py) the mark. `<name>-tall-*.svg` is a
+figure's form for narrow screens.

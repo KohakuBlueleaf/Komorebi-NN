@@ -629,41 +629,24 @@ def write_numbers(page, runs, shares):
 
 # Pieces of the README's text, each there once, with the names of their numbers.
 SENTENCES = (
-    # the teaser
-    "Below, one training step of {step:.0f} ms on three lines",
-    "on a V100 in float16: {dit1:.0f}, {dit2:.0f} and {dit0:.0f} ms.",
+    # what the figures show, in their alt texts
+    "makes {calls:,} calls to the device",
+    "One training step of {calls:,} calls on four lines: Python, which gives the"
+    " forward pass in {forward:.1f} milliseconds;",
+    "which end the forward pass after {forward_ran:.0f} milliseconds; and the memory,",
+    "in milliseconds: maps {map:.0f}, products {product:.0f}, reductions {reduce:.0f},"
+    " norms {normalize:.1f}, attention {attention:.0f}, moves {move:.1f}.",
+    "Two cards against one: {gain512:.2f} times as fast with 512 images,",
     # what happens to a line
-    "A step of that training makes {calls:,} calls to the device",
     "of the {step:.0f} ms of a step, the card waits for Python less than one.",
     "but of the step's {calls:,} calls only about a hundred are products.",
-    "alone could do: between {rate_least:.0f} and {rate_most:.0f} percent of it.",
     "a large product, 4096 cubed, reaches {rate_4096:.0f} % of that; a small one, 1024"
     " cubed, is over in {small:.0f} µs and reaches {rate_1024:.0f} %. The 3 x 3"
     " convolutions here reach {rate_conv_least:.0f} to {rate_conv_most:.0f} %,",
     # Python runs ahead
     "A step strings {calls:,} such calls together,",
-    "one training step of {calls:,} calls over {step:.0f} milliseconds on four lines:"
-    " Python, which gives the forward pass in {forward:.1f} milliseconds;",
-    "stays full with about {ahead} calls;",
-    "which end the forward pass after {forward_ran:.0f} milliseconds; and the memory,"
-    " at most {peak:.1f} gigabytes,",
-    "the same step by family, maps {map:.0f} milliseconds, moves {move:.0f},"
-    " reductions {reduce:.0f}, products {product:.0f}, attention {attention:.0f},"
-    " norms {normalize:.1f};",
-    "which is {add:.1f} times as fast at an addition, {gelu:.1f} at gelu, {sum:.1f} at"
-    " a sum and {transpose:.1f} at a transpose,",
-    "times as fast at a large product and {attends:.1f} at an attention.",
-    "31 calls of the forward pass, given within {gave:.1f} milliseconds and run over"
-    " {closer:.0f};",
     "in all the cores wait {late:.2f} ms for Python.",
     # two cards
-    "with 512 images the work on the images falls from {work512_1:.0f} to"
-    " {work512_2:.0f} milliseconds, with 128 from {work128_1:.0f} to {work128_2:.0f},",
-    "a step of 4 images on two cards takes {four:.0f} milliseconds, of which the cards"
-    " wait {four_late:.0f} for Python.",
-    "two cards against one: {gain512:.2f} times as fast with 512 images, {gain_c:.2f}"
-    " for the classifier, {gain128:.2f} with 128 images, {gain_l:.2f} for the language"
-    " model, {gain32:.2f} with 32.",
     "A large batch is {gain512:.2f} times as fast on two cards;",
     "With 512 of them a step falls from {ms512_1:.0f} to {ms512_2:.0f} ms,"
     " {gain512:.2f} times as fast:",

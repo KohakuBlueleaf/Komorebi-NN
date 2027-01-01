@@ -9,6 +9,7 @@ import math
 from card import BOX_W, BOX_X, FAMILY, REPO, RIGHT, Svg, panel_frame, width, write
 
 INSIDE, EDGE = BOX_X + 14, RIGHT - 14
+PHONE = 400  # the width of a tall figure
 CARD, SECOND, TTNN, V100 = "a", "p", "b", "g"
 
 
@@ -45,8 +46,8 @@ def legend(s, x, y, items):
         else:
             edge, fill = colours(s, hue)
             s.rect(x, y - 10, 12, 12, fill, edge, rx=2)
-        s.text(x + 18, y, name, 11.5)
-        x += 18 + width(name, 11.5) + 18
+        s.text(x + 18, y, name, 12)
+        x += 18 + width(name, 12) + 18
 
 
 def rule(s, x1, y1, x2, y2, first):
@@ -75,8 +76,8 @@ def grid(s, x0, x1, top, bottom, most, step, unit):
     for i in range(int(most / step + 1e-6) + 1):
         x = x0 + i * step * scale
         rule(s, x, top, x, bottom, i == 0)
-        s.text(x, bottom + 14, f"{i * step:,g}", 11, s.c["mute"], anchor="middle")
-    s.text(x1 + 34, bottom + 14, unit, 11, s.c["mute"], anchor="middle")
+        s.text(x, bottom + 14, f"{i * step:,g}", 12, s.c["mute"], anchor="middle")
+    s.text(x1 + 34, bottom + 14, unit, 12, s.c["mute"], anchor="middle")
     return scale
 
 
@@ -85,26 +86,29 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
     time or None). scale_to: (longest, a grid step, unit); a longer bar is cut.
     over: (a column's title, the series the first one is divided by). Returns its end.
     """
-    c, high, (most, step, unit) = s.c, 11, scale_to
+    c, high, (most, step, unit) = s.c, 12, scale_to
     tall = [
         max(13 * sum(v is not None for v in row[2]) + 7, 33 if row[1] else 0)
         for row in rows
     ]
-    height = 62 + sum(tall) + 24 + 26
-    panel_frame(s, y, height, title, note, CARD)
+    height = 62 + sum(tall) + 24 + (26 if foot else 8)
+    edge = s.width - 802 + EDGE
+    if s.width == PHONE:
+        x0, step, note, over = 158, 2 * step, "", [("/ V100", over[0][1])]
+    panel_frame(s, y, height, title, note, CARD, s.width - 4)
     marks = [("the least it could take", "bound")] if any(r[3] for r in rows) else []
     legend(s, INSIDE, y + 45, [*series, *marks])
-    columns = [EDGE - 64 * (len(over) - 1 - i) for i in range(len(over))]
+    columns = [edge - 64 * (len(over) - 1 - i) for i in range(len(over))]
     for at, (head, _) in zip(columns, over, strict=True):
-        s.text(at, y + 45, head, 11.5, c["mute"], anchor="end")
-    top, x1 = y + 58, columns[0] - 88
+        s.text(at, y + 45, head, 12, c["mute"], anchor="end")
+    top, x1 = y + 58, columns[0] - (88 if s.width > PHONE else 76)
     scale = grid(s, x0, x1, top, top + sum(tall) + 2, most, step, unit)
     ry = top + 5
     for (name, under, values, least), room in zip(rows, tall, strict=True):
         middle = ry + (room - 7) / 2 + 3
-        s.text(x0 - 9, middle - (6 if under else 0), name, 11.5, anchor="end")
+        s.text(x0 - 9, middle - (6 if under else 0), name, 12, anchor="end")
         if under:
-            s.text(x0 - 9, middle + 8, under, 11, c["mute"], anchor="end")
+            s.text(x0 - 9, middle + 8, under, 12, c["mute"], anchor="end")
         by = ry
         for (_, hue), value in zip(series, values, strict=True):
             if value is None:
@@ -116,22 +120,22 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
                 at = x0 + long - k
                 s.line(at - 2, by + 13, at + 2, by - 2, c["box"], 2.5, head=False)
             ink = c["mute"] if hue == V100 else edge
-            s.text(x0 + long + 5, by + 9.5, said(value), 10.5, ink)
+            s.text(x0 + long + 5, by + 9.5, said(value), 12, ink)
             by += high + 2
         if least:
             s.rect(x0 + least * scale - 1.2, ry - 2, 2.4, high + 4, c["fg"], rx=1)
         for at, (_, other) in zip(columns, over, strict=True):
             if values[other]:
                 share = values[0] / values[other]
-                s.text(at, middle, ratio(share), 11.5, None, share < 0.97, anchor="end")
+                s.text(at, middle, ratio(share), 12, None, share < 0.97, anchor="end")
         ry += room
-    s.text(INSIDE, y + height - 10, foot, 11, c["mute"])
+    s.text(INSIDE, y + height - 10, foot, 12, c["mute"])
     return y + height
 
 
-def models(theme):
+def models(theme, wide=802):
     """Whole models: inference, training, and one picture from its parts."""
-    s = Svg(theme, "Whole models on one card, on two and on a V100")
+    s = Svg(theme, "Whole models on one card, on two and on a V100", width=wide)
     rows = table("Models")
     three = (("one card, bf16", CARD), ("two cards", SECOND), ("V100, fp16", V100))
 
@@ -159,7 +163,7 @@ def models(theme):
         ),
         (three[0], three[2]),
         (300, 50, "ms"),
-        "The median of 40 or 100 steps, each waited for; the V100's of 10. The same script.",
+        "",
         [("card / V100", 1)],
         220,
     )
@@ -180,12 +184,12 @@ def models(theme):
         ),
         three,
         (300, 50, "ms"),
-        "The median of 100 steps, each waited for, and of three such runs; the V100's of 20."
-        " Under torch.autocast.",
+        "",
         [("one card / V100", 2)],
         220,
     )
-    y = picture(s, y + 12)
+    if wide > PHONE:
+        y = picture(s, y + 12)
     return s.finish(y + 12)
 
 
@@ -196,21 +200,21 @@ def picture(s, y):
     panel_frame(s, y, height, title, "1024 x 1024, 28 steps, guidance 5; s", CARD)
     parts = (("text and 28 steps", 1), ("decoding and its way to the host", 2))
     legend(s, INSIDE, y + 45, [(parts[0][0], CARD), (parts[1][0], "w")])
-    s.text(EDGE, y + 45, "pixels apart", 11.5, c["mute"], anchor="end")
+    s.text(EDGE, y + 45, "pixels apart", 12, c["mute"], anchor="end")
     top = y + 58
     scale = grid(s, x0, x1, top, top + 48, 10, 2, "s")
     for i, row in enumerate(table("Models", 1)[:2]):
         by, hue = top + 6 + 22 * i, (CARD, V100)[i]
         whole, last = number(row["Picture, s"]), number(row["Decoding, ms"]) / 1e3
         cut = (whole - last) * scale
-        s.text(x0 - 9, by + 11, row["Device"], 11.5, anchor="end")
+        s.text(x0 - 9, by + 11, row["Device"], 12, anchor="end")
         edge, fill = colours(s, hue)
         s.rect(x0, by, cut, 15, fill, edge, rx=1)
         s.rect(x0 + cut, by, last * scale, 15, c["w"][1], c["w"][0], rx=1)
-        s.text(x0 + whole * scale + 5, by + 11.5, f"{whole:.2f}", 10.5)
-        s.text(EDGE, by + 11, row["Pixels apart"], 11.5, None, True, anchor="end")
+        s.text(x0 + whole * scale + 5, by + 11.5, f"{whole:.2f}", 12)
+        s.text(EDGE, by + 11, row["Pixels apart"], 12, None, True, anchor="end")
     line = "Pixels apart: the mean distance to the V100's float32 picture, of 255."
-    s.text(INSIDE, y + height - 10, line, 11, c["mute"])
+    s.text(INSIDE, y + height - 10, line, 12, c["mute"])
     return y + height
 
 
@@ -288,9 +292,9 @@ def where(theme):
     scale = grid(s, x0, x1, top, top + 40 * len(rows) + 2, 100, 20, "%")
     for i, row in enumerate(rows):
         by, whole = top + 8 + 40 * i, number(row["Step"])
-        s.text(x0 - 9, by + 12, row["Program"], 11.5, anchor="end")
+        s.text(x0 - 9, by + 12, row["Program"], 12, anchor="end")
         under = f"{number(row['Commands']):,.0f} commands"
-        s.text(x0 - 9, by + 26, under, 11, c["mute"], anchor="end")
+        s.text(x0 - 9, by + 26, under, 12, c["mute"], anchor="end")
         x = x0
         for f in sorted(families, key=lambda f: -(number(row[f]) or 0)):
             part = number(row[f]) or 0
@@ -300,11 +304,11 @@ def where(theme):
             s.rect(x, by, max(wide - 1, 0.6), 26, c[hue[f]][1], c[hue[f]][0], rx=1)
             label = f"{part:.0f}" if part >= 10 else f"{part:.1f}"
             if wide > width(label, 11) + 8:
-                s.text(x + wide / 2, by + 17, label, 11, None, True, anchor="middle")
+                s.text(x + wide / 2, by + 17, label, 12, None, True, anchor="middle")
             x += wide
-        s.text(EDGE, by + 17, f"{whole:.1f} ms", 11.5, None, True, anchor="end")
+        s.text(EDGE, by + 17, f"{whole:.1f} ms", 12, None, True, anchor="end")
     foot = "In a bar: ms. The gap at its end: no command runs."
-    s.text(INSIDE, 12 + height - 10, foot, 11, c["mute"])
+    s.text(INSIDE, 12 + height - 10, foot, 12, c["mute"])
     y = calls(s, 12 + height + 12)
     return s.finish(y + 12)
 
@@ -316,7 +320,7 @@ def calls(s, y):
         x, py = BOX_X + (wide + 12) * (i % 2), y + (high + 12) * (i // 2)
         s.rect(x, py, wide, high, c["box"], c["line"], layer=0)
         s.text(x + 14, py + 22, f"{name}: the longest", 13, c["k"][0], True)
-        s.text(x + wide - 14, py + 22, "ms", 11, c["mute"], anchor="end")
+        s.text(x + wide - 14, py + 22, "ms", 12, c["mute"], anchor="end")
         rows = table("Where a step's time goes", i + 1)[:5]
         most = max(number(r["ms"]) for r in rows)
         for j, row in enumerate(rows):
@@ -329,7 +333,7 @@ def calls(s, y):
                 call = ", ".join(shapes) + ", …" + end
             s.text(x + 14, by + 9, call, 11)
             s.rect(x + 14, by + 13, value / most * (wide - 74), 7, fill, edge, rx=1)
-            s.text(x + wide - 14, by + 20, f"{value:.1f}", 11, None, True, anchor="end")
+            s.text(x + wide - 14, by + 20, f"{value:.1f}", 12, None, True, anchor="end")
     return y + 2 * high + 12
 
 
@@ -338,7 +342,7 @@ def batch(theme):
 
     def halo(x, y, text, ink):
         """A label that keeps the lines behind it away from its figures."""
-        s.text(x, y, text, 10.5, ink, anchor="middle")
+        s.text(x, y, text, 12, ink, anchor="middle")
         s.layers[1][-1] = s.layers[1][-1].replace(
             "<g ",
             f'<g stroke="{s.c["box"]}" stroke-width="700" stroke-linejoin="round" '
@@ -356,13 +360,13 @@ def batch(theme):
         x = BOX_X + (wide + 12) * i
         s.rect(x, 12, wide, high, c["box"], c["line"], layer=0)
         s.text(x + 14, 34, title, 14, c[CARD][0], True)
-        s.text(x + wide - 14, 34, "images a second", 11.5, c["mute"], anchor="end")
+        s.text(x + wide - 14, 34, "images a second", 12, c["mute"], anchor="end")
         x0, x1, top, bottom = x + 54, x + wide - 24, 66, 272
         legend(s, x + 14, 55, [("one card, bf16", CARD), ("V100, fp16", V100)])
         for k in range(int(most / step) + 1):
             at = bottom - k * step / most * (bottom - top)
             rule(s, x0, at, x1, at, k == 0)
-            s.text(x0 - 6, at + 4, f"{k * step:,}", 11, c["mute"], anchor="end")
+            s.text(x0 - 6, at + 4, f"{k * step:,}", 12, c["mute"], anchor="end")
         mine = [r for r in rows if r["Program"] == name]
 
         def place(size, value, x0=x0, x1=x1, top=top, bottom=bottom, most=most):
@@ -371,8 +375,11 @@ def batch(theme):
 
         for row in mine:
             across, _ = place(number(row["Batch"]), 0)
-            s.text(across, bottom + 19, row["Batch"], 11, c["mute"], anchor="middle")
-        for key, hue, above in (("One card", CARD, 17), ("V100, fp16", V100, -10)):
+            s.text(across, bottom + 19, row["Batch"], 12, c["mute"], anchor="middle")
+        for key, hue, other in (
+            ("One card", CARD, "V100, fp16"),
+            ("V100, fp16", V100, "One card"),
+        ):
             points = [
                 place(number(r["Batch"]), number(r["Batch"]) / number(r[key]) * 1000)
                 for r in mine
@@ -387,13 +394,15 @@ def batch(theme):
                 )
                 rate = number(row["Batch"]) / number(row[key]) * 1000
                 ink = c["mute"] if hue == "g" else c[hue][0]
-                halo(a, b + above, f"{rate:,.0f}", ink)
-        s.text(x + 14, bottom + 19, "batch", 11, c["mute"])
+                quicker = number(row[key]) < number(row[other])
+                halo(a, b - 10 if quicker else b + 19, f"{rate:,.0f}", ink)
+        s.text(x + 14, bottom + 19, "batch", 12, c["mute"])
     return s.finish(12 + high + 12)
 
 
 if __name__ == "__main__":
     write("results-models", models)
+    write("results-models-tall", lambda theme: models(theme, PHONE))
     write("results-operators", operators)
     write("results-where", where)
     write("results-batch", batch)

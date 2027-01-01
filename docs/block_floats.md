@@ -10,10 +10,10 @@ A weight is held in bfloat16, 16 bits an element, unless you ask for less:
 ```python
 import komorebi_nn as knn
 
-names = knn.block_float_linears(model)              # the nn.Linears' weights, as bfp8
-knn.block_float_linears(model, skip=("head",))      # but for some
-knn.block_float_(layer.weight, "bfp4")              # one tensor
-knn.storage_format(layer.weight)                    # "bfp4"
+names = knn.block_float_linears(model)  # the nn.Linears' weights, as bfp8
+knn.block_float_linears(model, skip=("head",))  # but for some
+knn.block_float_(layer.weight, "bfp4")  # one tensor
+knn.storage_format(layer.weight)  # "bfp4"
 ```
 
 **When to use it.** When the weights do not fit, or take the room that something else needs. bfp8 halves the
