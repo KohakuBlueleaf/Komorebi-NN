@@ -89,15 +89,16 @@ namespace nn::plan {
 
     public:
         // `strides`, `before`, `dilation`: of a pooling, for the places; else empty.
-        // `firsts`: where each window over the last dim, the only one, begins, if not
-        // as `pool` says.
+        // `card`: asked now and then whether to go on. `firsts`: where each window over
+        // the last dim, the only one, begins, if not as `pool` says.
         WindowMaker(
             const WindowAxes& axes,
             WindowWay way,
             const Window* pool,
+            const Card& card,
             const std::vector<int64_t>* firsts = nullptr
         ) :
-            axes_(axes), way_(way), pool_(pool), firsts_(firsts) {
+            axes_(axes), way_(way), pool_(pool), firsts_(firsts), card_(card) {
             for (const bool out : {false, true}) {
                 const auto planes = [&](int d) {
                     return out ? axes[d].out_planes : axes[d].in_planes;
@@ -156,6 +157,7 @@ namespace nn::plan {
                 }
                 const int64_t most = sums ? kMostWeighed : kMostRead;
                 for (int64_t row = 0; row < all.p.rows; ++row) {
+                    card_.look();
                     parts.push_back(part_of(row));
                     if (several && rows_.count() * 32 * taps > most) {
                         return all;
@@ -164,6 +166,7 @@ namespace nn::plan {
             }
             std::vector<std::optional<Seen>> seen(rows_.count());
             for (int64_t row = 0; row < all.p.rows; ++row) {
+                card_.look();
                 if (repeats && seen[parts[row].like]) {
                     const Seen& one = *seen[parts[row].like];
                     const int64_t further = parts[row].base - one.tile;
@@ -763,6 +766,7 @@ namespace nn::plan {
             std::vector<Made> made;
             size_t most = 1;
             for (const auto* words : order) {
+                card_.look();
                 Made& one = made.emplace_back();
                 for (size_t i = 0; i < words->size();) {
                     const uint32_t source = (*words)[i];
@@ -850,6 +854,7 @@ namespace nn::plan {
         const WindowWay way_;
         const Window* const pool_;
         const std::vector<int64_t>* const firsts_;
+        const Card& card_;
         WindowPlanes in_, out_;
         double sources_ = 0, runs_ = 0;
         std::vector<Part> lines_, columns_;  // those asked for so far

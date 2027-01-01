@@ -352,6 +352,8 @@ namespace knn {
             bool together = false
         );
         nn::plan::Card estimated() const;
+        std::function<void()> asking() const;
+        std::unique_lock<std::mutex> planning();
         uint32_t keep(const std::vector<uint32_t>& words, int card);
         // Frees the tables of dropped plans: before a call is planned.
         void free_tables(int card);

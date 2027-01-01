@@ -1558,6 +1558,7 @@ namespace nn::plan {
             }
             const uint32_t most = n >> p.pairs;
             for (uint32_t across = 1; across <= most; across += up(across, 4)) {
+                card.look();
                 if (least(down, across) >= time.cycles) {
                     break;
                 }

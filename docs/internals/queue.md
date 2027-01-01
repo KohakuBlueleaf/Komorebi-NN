@@ -178,6 +178,11 @@ Scratch a planner asks for is a storage, freed with the call and used again only
 - A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a
   concat joins such parts. Its key has which do.
 - Products keep their plans themselves (`Products` in `kernels/plan/contract.hpp`).
+- Python runs a signal's handler between bytecodes only, so what goes on for long asks: a wait for the cards, and a
+  planner in its outer loops (`plan::Card::look`), once it has run for 50 ms and again after as long. Both call
+  `QueueSpec::waiting`, which on the main thread takes the GIL and raises what the handler did; nothing was given to a
+  card and nothing is kept of the plan. A planner asks while it holds the lock of the products and windows, so a thread
+  that waits for that lock lets go of the GIL meanwhile (`CardDevice::planning`, `QueueSpec::aside`).
 
 **Eager calls are kept whole.** A plan is only the last part of a call: before it an operator writes its formula, and
 the bridge finds the shapes, the order and the place of the result, all the same again for tensors that lie alike.

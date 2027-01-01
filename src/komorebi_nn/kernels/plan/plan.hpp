@@ -162,6 +162,15 @@ namespace nn::plan {
         uint32_t columns = 0;          // cores of a grid row
         std::vector<uint32_t> panels;  // the first column of each multicast rectangle
         uint32_t arena = kArenaLeast;  // bytes of a core's L1 that a command lays out
+        // Lets the user end a long plan, by what it throws; null: nobody asks.
+        std::function<void()> asks{};
+
+        // For the outer loops of planners: cheap enough for each turn of them.
+        void look() const {
+            if (asks) {
+                asks();
+            }
+        }
     };
 
     inline uint32_t log2_floor(uint64_t value) {

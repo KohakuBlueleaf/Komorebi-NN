@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -263,7 +264,8 @@ namespace knn {
                 between,
                 spec.columns,
                 spec.panels,
-                spec.core_arena
+                spec.core_arena,
+                asking()
             };
             Views see(cards(), c, given, apart);
             plan(see, at, planned[c]);
@@ -991,7 +993,7 @@ namespace knn {
     }
 
     bool CardDevice::forget_plans() {
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         bool any = false;
         for (int c = 0; c < cards(); ++c) {
             any = products_[c].clear() || any;
@@ -1027,7 +1029,7 @@ namespace knn {
             }
         }
         give_held(operands, out);
-        const std::lock_guard lock(products_lock_);  // until the calls hold the tables
+        const auto lock = planning();  // until the calls hold the tables
         for (int c = 0; c < cards(); ++c) {
             free_tables(c);
         }
@@ -1060,8 +1062,33 @@ namespace knn {
             {},
             spec.columns,
             spec.panels,
-            spec.core_arena
+            spec.core_arena,
+            asking()
         };
+    }
+
+    // For one plan: lets an interrupt end it once it has gone on for so long, and
+    // again after as long.
+    std::function<void()> CardDevice::asking() const {
+        using Clock = std::chrono::steady_clock;
+        return [queue = queue_.get(), since = Clock::now()]() mutable {
+            if (Clock::now() - since > std::chrono::milliseconds(50)) {
+                queue->look();
+                since = Clock::now();
+            }
+        };
+    }
+
+    // What is planned and kept is one thread's at a time. Its look() may need what a
+    // thread that waits here holds, so that one waits without it.
+    std::unique_lock<std::mutex> CardDevice::planning() {
+        std::unique_lock lock(products_lock_, std::try_to_lock);
+        if (!lock) {
+            queue_->aside([&] {
+                lock.lock();
+            });
+        }
+        return lock;
     }
 
     bool CardDevice::scales_sooner(
@@ -1099,7 +1126,7 @@ namespace knn {
         ) {
             key.push_back(more);
         }
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const auto found = ends_.find(key);
         if (found != ends_.end()) {
             return found->second;
@@ -1129,7 +1156,7 @@ namespace knn {
         const std::vector<int64_t> key{
             m, k, n, int64_t(a.dtype()), int64_t(out), int64_t(phases())
         };
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const auto found = totals_.find(key);
         if (found != totals_.end()) {
             return found->second;
@@ -2001,9 +2028,9 @@ namespace knn {
                 return all;
             }
 
-            plan::WindowTable make() const {
+            plan::WindowTable make(const plan::Card& card) const {
                 const auto axes = plan::pool_axes(in, out, kernel, how);
-                return plan::WindowMaker(axes, nn::kMoves, &how).make();
+                return plan::WindowMaker(axes, nn::kMoves, &how, card).make();
             }
         };
     }  // namespace
@@ -2019,9 +2046,9 @@ namespace knn {
             return true;  // the kernel of dense rows takes any
         }
         const Pooling pool{list(in), list(out), list(kernel), window_of(window)};
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const plan::WindowTable& table = windows_[0].of(pool.key(), [&] {
-            return pool.make();
+            return pool.make(estimated());
         });
         return plan::holds(table, queue_->spec(0).core_arena);
     }
@@ -2044,7 +2071,7 @@ namespace knn {
                 window_of(window)
             };
             const bool done = windowed("max_pool", x, out, indices, pool.key(), [&] {
-                return pool.make();
+                return pool.make(estimated());
             });
             if (!done) {
                 throw std::runtime_error(
@@ -2082,7 +2109,7 @@ namespace knn {
             operands.push_back(places.base);
         }
         give_held(operands, out.base);
-        const std::lock_guard lock(products_lock_);  // until the call holds the table
+        const auto lock = planning();  // until the call holds the table
         for (int c = 0; c < cards(); ++c) {
             free_tables(c);
             if (!plan::holds(windows_[c].of(key, make), queue_->spec(c).core_arena)) {
@@ -2110,7 +2137,7 @@ namespace knn {
     }
 
     namespace {
-        plan::WindowTable table_of(const Weighing& how) {
+        plan::WindowTable table_of(const Weighing& how, const plan::Card& card) {
             plan::WindowAxes axes;
             const size_t missing = 3 - how.axes.size();
             const bool as_they_are = how.axes[0].weight.empty();
@@ -2122,13 +2149,13 @@ namespace knn {
             }
             const auto way = as_they_are ? nn::kMoves : nn::kWeighs;
             if (!how.located()) {
-                return plan::WindowMaker(axes, way, nullptr).make();
+                return plan::WindowMaker(axes, way, nullptr, card).make();
             }
             plan::Window pool;
             pool.stride = {1};
             pool.before = {0};
             pool.dilation = {how.step};
-            return plan::WindowMaker(axes, way, &pool, &how.first).make();
+            return plan::WindowMaker(axes, way, &pool, card, &how.first).make();
         }
     }  // namespace
 
@@ -2136,9 +2163,9 @@ namespace knn {
         if (dtype != DType::bf16) {
             return false;
         }
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const plan::WindowTable& table = windows_[0].of({how.id}, [&] {
-            return table_of(how);
+            return table_of(how, estimated());
         });
         return plan::holds(table, queue_->spec(0).core_arena);
     }
@@ -2153,7 +2180,7 @@ namespace knn {
             places,
             {how.id},
             [&] {
-                return table_of(how);
+                return table_of(how, estimated());
             },
             how.each
         );

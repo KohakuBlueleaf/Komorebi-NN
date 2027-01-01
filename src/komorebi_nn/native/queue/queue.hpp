@@ -65,6 +65,9 @@ namespace knn {
         // Called now and then while a wait goes on, the queue unlocked; what it
         // throws ends the wait.
         std::function<void()> waiting;
+        // Runs what it is given, a wait for a lock, without whatever a thread that
+        // holds the lock may need for `waiting`.
+        std::function<void(const std::function<void()>&)> aside;
         // Asked with the queue unlocked, of a card and its call's program: where the
         // cores of a call given up waited; why the card's run ended, empty: it runs.
         std::function<std::string(int, uint32_t)> waited, ended;
@@ -220,6 +223,10 @@ namespace knn {
         void synchronize();
         bool done(uint64_t call);
         void wait(uint64_t call);
+        // For work of the host's that goes on for long: QueueSpec::waiting, and a wait
+        // for a lock under which that is called.
+        void look() const;
+        void aside(const std::function<void()>& wait) const;
 
         Memory memory();
         void reset_peak();
@@ -455,6 +462,7 @@ namespace knn {
         std::string lost_;
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty
         std::function<void()> waiting_;
+        std::function<void(const std::function<void()>&)> aside_;
         std::function<std::string(int, uint32_t)> waited_, ended_;
         std::function<void(const std::string&)> said_;
         double deadline_;

@@ -163,6 +163,7 @@ namespace knn {
         open_(KNQ_LINES),
         log_(spec.log.empty() ? "" : "; the log: " + spec.log),
         waiting_(std::move(spec.waiting)),
+        aside_(std::move(spec.aside)),
         waited_(std::move(spec.waited)),
         ended_(std::move(spec.ended)),
         said_(std::move(spec.said)),
@@ -1345,6 +1346,16 @@ namespace knn {
         Lock lock(mutex_);
         notice(lock);
         return reaped_ >= call;
+    }
+
+    void Queue::look() const {
+        if (waiting_) {
+            waiting_();
+        }
+    }
+
+    void Queue::aside(const std::function<void()>& wait) const {
+        aside_ ? aside_(wait) : wait();
     }
 
     void Queue::wait(uint64_t call) {
