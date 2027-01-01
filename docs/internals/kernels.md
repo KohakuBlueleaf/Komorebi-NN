@@ -1929,6 +1929,24 @@ One P150A, microseconds of a call in a row, bf16 and fp32:
 `tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.
 
+## A triangular solve
+
+`plan_solve` (`plan/solve.hpp`) gives X of A X = B for a triangular A of at most 64 rows; the face
+solves more rows in halves with a matmul between (face/linear.cpp). A and B are read in fp32 tiles,
+moved into such tiles first where they lie otherwise. A part is up to four columns of tiles of one
+matrix of B, the eight tiles that Dst holds in fp32; a core makes whole parts, and no part waits for
+another (`solve/solve.h`).
+
+- Mover A brings a part and, once for a matrix, its factors; mover B writes the result.
+- The vector unit turns every band of four rows, so that a vector is a row of a tile, and takes the
+  rows already solved off the row at hand, one after the other.
+- Math's CPU reads each factor in L1 and gives it to the vector unit as an immediate. The multiples
+  are added up from 0 and B comes last, which loses fewer bits.
+- A diagonal's reciprocal is a long division on math's CPU, the nearest fp32. A subnormal counts
+  as 0, as an input and as a result.
+
+`tests/queue/solves_in_torch.py` compares the operators made of it with the CPU's.
+
 ## The places of what is not 0
 
 `plan_nonzero` (`plan/nonzero.hpp`) takes two rounds, since the size of the result is a value.

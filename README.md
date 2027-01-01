@@ -554,7 +554,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | | |
 |---|---|
 | Repaired on 2026-12-25 | builds from before gave wrong gradients, without an error, in two cases. Layer, group and batch norm at some shapes: the weight's gradient of a layer norm at `[7, 1, 300]`, the input's of a batch norm on large images. And attention with dropout, once more than 16 million random numbers had been drawn: the gradient dropped other weights than the output. If a training of yours used one of these, update and train it again |
-| On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
+| On no device | matrix decompositions, most special polynomials, many operators on complex numbers; of torchvision, `roi_pool`, `ps_roi_align`, `ps_roi_pool` and `deform_conv2d` |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Repaired on 2026-12-26 | builds from before gave attention's gradients for queries and keys wrong, without an error, where tokens are much alike: in the third step of a ViT-H/16 from random weights the last block's queries' gradient was 240 % off, now 4 % (9 % on the CPU in bfloat16). If a training of yours may have met this, update and train it again |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
