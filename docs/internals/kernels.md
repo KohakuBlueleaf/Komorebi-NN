@@ -1253,6 +1253,11 @@ long keys (`nn::LongBackward`, `attention/long.h`). The planner estimates both a
 - Where both directions are asked and only one of them can be the kernel's, a call with dropout is
   composed in both: the two number the weights of shared heads differently.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/attention-backward-dark.svg">
+  <img src="../images/attention-backward-light.svg" width="100%" alt="The backward pass: a block of pairs of query and key tiles that gives the gradients of queries, keys and values, with its formulas, the kernel's lines and a core's memory to scale.">
+</picture>
+
 In one command:
 
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as

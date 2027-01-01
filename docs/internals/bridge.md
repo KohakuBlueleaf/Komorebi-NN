@@ -237,6 +237,13 @@ optimizer, a norm or a clip sums once.
 Below the face (`closed()`, `on_terms()`, `widened()` in `face/tensor.cpp`) only `Bridge::closed`,
 `has_terms`, `on_terms` and `widened` take an open tensor.
 
+In a training step of `examples/diffusion.py` with 128 images this is what crosses:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/cards-crossing-dark.svg">
+  <img src="../images/cards-crossing-light.svg" width="100%" alt="The operators of a step that exchange between the cards: one exchange sums the gradients of all weights and is most of the bytes, the others gather small tensors.">
+</picture>
+
 ### Between two cards
 
 The link cores serve one line after another, and a line takes them 4 to 8 us whatever it carries.

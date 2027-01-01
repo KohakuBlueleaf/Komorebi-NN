@@ -50,8 +50,8 @@ Milliseconds a step.
 | SDXL U-Net, a step with guidance | 2 latents | **179.1** | not measured yet | 298.9 | 0.60 | not measured yet | not measured yet |
 | SDXL U-Net, its blocks compiled | 2 latents | **155.6** | not measured yet | not measured yet | - | not measured yet | not measured yet |
 | SDXL VAE, decoding | 1 latent | **173.4** | not measured yet | 262.3 | 0.66 | not measured yet | not measured yet |
-| ViT-B/16, 32 images | 32 images | **19.0** | not measured yet | 24.6 | 0.77 | not measured yet | not measured yet |
-| ViT-B/16, one image | 1 image | **2.4** | not measured yet | 8.5 | 0.28 | not measured yet | not measured yet |
+| ViT-B/16, 32 images | 32 images | **19.0** | not measured yet | 24.6 | 0.77 | not measured yet | see below |
+| ViT-B/16, one image | 1 image | **2.4** | not measured yet | 8.5 | 0.28 | not measured yet | see below |
 | Diffusion transformer, 7.4 M | 128 images | 65.6 | **40.7** | 60.8 | 1.08 | not measured yet | not measured yet |
 | Diffusion transformer, 32.6 M | 128 images | 184.2 | **109.2** | 178.3 | 1.03 | not measured yet | not measured yet |
 | Vision transformer, 4.8 M | 256 images | 25.7 | **17.9** | 26.0 | 0.99 | not measured yet | not measured yet |
@@ -92,6 +92,40 @@ KOMOREBI_NN_FIDELITY=HiFi3 python docs/measure/picture.py ...
 | one card, bf16 | 5.23 | 183.3 | 192 | 4.69 |
 | V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
 | one card, bf16, HiFi3 | 5.96 | 213.3 | 202 | 3.33 |
+
+### ViT-B/16 beside tt-xla
+
+tt-xla is Tenstorrent's compiler for PyTorch. Both get `ViTForImageClassification(ViTConfig(num_labels=1000))` with the
+same random weights in bfloat16, on the same P150A, one after the other.
+
+```
+python docs/measure/vit.py --device tt
+python docs/measure/vit.py --device xla --level 0
+```
+
+A batch is on the card; the time is from the call until its logits are on the host, the median of 30 after three. This
+was on 2027-01-02 with the machine's load under 10. "Error" is the distance of the logits from the CPU's in float32,
+over their size.
+
+| Batch | On the card | ms | Images a second | Error |
+|---:|---|---:|---:|---:|
+| 1 | Komorebi-NN | 2.45 | 407 | 1.6e-2 |
+| 1 | Komorebi-NN, compiled | 2.47 | 404 | 1.6e-2 |
+| 1 | tt-xla | 28.5 | 35 | 1.6e-2 |
+| 10 | Komorebi-NN | 7.22 | 1,384 | 1.5e-2 |
+| 10 | Komorebi-NN, compiled | 6.27 | 1,596 | 1.5e-2 |
+| 10 | tt-xla | 64.8 | 154 | 1.8e-2 |
+| 32 | Komorebi-NN | 18.8 | 1,704 | 1.6e-2 |
+| 32 | Komorebi-NN, compiled | 14.9 | 2,144 | 1.5e-2 |
+| 32 | tt-xla | 174 | 184 | 1.8e-2 |
+
+- tt-xla is 1.5.0.dev20260831000501 at optimization level 0, its default. Level 1 did not compile this model, and level 2
+  crashed while compiling.
+- The first call of a batch took tt-xla 8 to 9.4 s. Ours took 0.01 to 0.02 s in eager and up to 2.6 s compiled.
+- Tenstorrent publishes 3,700 images a second at a batch of 10 for its own ViT on TT-NN on this card (tt-metal v0.81.1,
+  `models/README.md`): a program written for this one model, in bfp8. It is not measured here.
+- The rows of ViT in the table above are of another run, in which the device was waited for and nothing was brought to
+  the host.
 
 ## Operators
 

@@ -34,17 +34,15 @@ Images a second with this model, ViT-B/16, on one card:
 
 | Batch | Ours | Ours, compiled | TT-NN | tt-xla |
 |---:|---:|---:|---:|---:|
-| 1 | 413 | 413 | – | 8 |
-| 10 | 1,394 | 1,584 | **3,700** | – |
-| 32 | 1,646 | 1,954 | – | ≤&nbsp;97 |
-| 64 | 1,696 | 2,040 | – | ≤&nbsp;97 |
+| 1 | 407 | 404 | – | 35 |
+| 10 | 1,384 | 1,596 | **3,700** | 154 |
+| 32 | 1,704 | 2,144 | – | 184 |
 
-*Ours in bfloat16, each batch waited for, the median of three runs, with random weights. The other two columns are not
-measured here. tt-xla 1.4.0, Tenstorrent's compiler for PyTorch: from [Kohaku-TT's
-tables](https://github.com/KohakuBlueleaf/Kohaku-TT/blob/main/docs/reference/measured.md), 97 being its best at
-batches of 8 to 64. TT-NN: what Tenstorrent
-[publishes](https://github.com/tenstorrent/tt-metal/blob/v0.81.1/models/README.md) for its ViT on this card, written
-by hand for this one model, in bfp8. A dash: no number.*
+*Ours and tt-xla, Tenstorrent's compiler for PyTorch, are [measured alike](docs/measured.md#vit-b16-beside-tt-xla):
+random weights in bfloat16, the logits brought to the host each time. tt-xla is 1.5.0.dev20260831000501 at
+optimization level 0, its default and the only level that ran; its answers are as near to the CPU's as ours. TT-NN's
+number is [published](https://github.com/tenstorrent/tt-metal/blob/v0.81.1/models/README.md) by Tenstorrent, for a
+program written for this one model, in bfp8.*
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/whole-tall-dark.svg">
@@ -60,7 +58,7 @@ schematically; the step and the times are measured.*
 
 | | |
 |---|---|
-| Operators | 580 of the 663 in PyTorch's own test table. One that has no kernel raises an error with its name |
+| Operators | 584 of the 663 in PyTorch's own test table. One that has no kernel raises an error with its name |
 | Libraries | transformers and its `Trainer`, diffusers, accelerate, PEFT, timm, torchvision with its detection models |
 | Training | autograd, `torch.autocast`, the clipping of gradients, PyTorch's optimizers |
 | Cards | one Blackhole P150A, or two in one machine as one device |
@@ -504,7 +502,7 @@ What is left is most of torch, and it is simpler.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-table-dark.svg">
-  <img src="docs/images/families-table-light.svg" width="100%" alt="Torch's own table of 663 operators as areas, one for each kernel family: 580 run. Maps are the largest, then reductions, views that need no kernel, products, moves, scatters, random numbers, norms, scans and sorts. Hatched, 83 that are missing, such as svd, inv and det.">
+  <img src="docs/images/families-table-light.svg" width="100%" alt="Torch's own table of 663 operators as areas, one for each kernel family: 584 run. Maps are the largest, then reductions, views that need no kernel, products, moves, scatters, scans, random numbers, norms and sorts. Hatched, 79 that are missing, such as svd, inv and det.">
 </picture>
 
 PyTorch tests its own backends with this table. Each operator stands under the family that does its main work, and a
@@ -715,12 +713,16 @@ odd strides, special values. Each that runs on the cards is compared with the CP
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-samples-dark.svg">
-  <img src="docs/images/right-samples-light.svg" width="100%" alt="Torch's own samples of every operator as a bar: 38,738 ran on the cards and none is wrong; 22,081 are refused by name.">
+  <img src="docs/images/right-samples-light.svg" width="100%" alt="Torch's own samples of every operator as a bar: 54,807 ran on two cards and 6,012 are refused by name. Of those that ran 54,659 are within torch's tolerance, in 110 only bfloat16's rounding of a cancelling sum is left, and 38 are past the tolerance, none of them with HiFi3.">
 </picture>
 
-In 17 samples a sum cancels almost to zero, and what is left is bfloat16's rounding. The refused ones want a kernel or
-a dtype. This finds a wrong formula or a wrong corner among the shapes it has, and only there: wrong gradients got
-through three times, and were [repaired later](docs/internals/changes.md#wrong-gradients-in-earlier-builds).
+The 38 past torch's tolerance are all in seven operators of the matrix unit: attention, multi-head attention,
+convolutions in two and three dimensions, transposed ones in one and two, and `bilinear`. They come from the two passes
+that a product takes by default; with three, `numerics(fidelity="HiFi3")`, none of these samples is past it. In another
+110 a sum cancels almost to zero, and what is left is bfloat16's rounding. The refused ones want a kernel or a dtype.
+
+This finds a wrong formula or a wrong corner among the shapes it has, and only there: wrong gradients got through three
+times, and were [repaired later](docs/internals/changes.md#wrong-gradients-in-earlier-builds).
 
 **One call, to the last bit it has.** The samples allow a tolerance, so an error that is small everywhere and always
 points the same way would pass. Larger calls are therefore held against float64:

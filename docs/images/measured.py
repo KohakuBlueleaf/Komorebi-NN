@@ -126,11 +126,6 @@ PLANNING_US = (16181, 1.0)
 # The same call in the recorded step (timeline.py), medians of 36, us: from the call
 # before it to this one on the host; its kernel, 128 images.
 CALL_US = (6.3, 176)
-# docs/measure/shapes.py, 160 images after 128. The layer, us: its first call, waited
-# for, in two runs, and such a call among many. The whole model forward, ms: the first
-# time, the second.
-NEW_SHAPE_US = (17420, 17130, 218)
-NEW_SHAPE_MODEL_MS = (91.0, 26.8)
 # One call that does nothing, on one core (docs/internals/queue.md), us: a line of the
 # list, the thread from an event to its next submit, the submit, the launch, the end.
 QUEUE_US = {"line": 0.25, "next": 0.74, "submit": 0.52, "launch": 1.45, "end": 1.46}
@@ -489,17 +484,17 @@ TRAINING = list(
 # Operators of torch's own table by the kernel family each one needs, written by
 # docs/images/count_families.py. "view": runs nothing; "missing": raises on a card.
 FAMILIES = {
-    "map": 204,
-    "missing": 83,
-    "move": 38,
-    "normalize": 16,
-    "product": 59,
+    "map": 207,
+    "missing": 79,
+    "move": 40,
+    "normalize": 17,
+    "product": 66,
     "random": 18,
-    "reduce": 96,
-    "scan": 16,
+    "reduce": 97,
+    "scan": 18,
     "scatter": 27,
     "sort": 13,
-    "view": 93,
+    "view": 81,
 }
 
 # Products and convolutions in bf16 on one card, called from torch, the image as a
@@ -540,9 +535,10 @@ CLASSIFIER = [
     ("CUDA, bf16", "g", None, RIGHT_CUDA, 1.0588),
     ("CUDA, fp16", "g", "4 3", [43.7, 53.1, 57.8, 60.6, 62.7], 1.0555),
 ]
-# Torch's own samples of every operator (tests/face/operators_on_cards.py): run on the
-# cards, refused by name, run with only bf16's rounding left of a sum that cancels.
-SAMPLES = (38738, 22081, 17)
+# Torch's own samples of every operator on two cards (tests/face/operators_on_cards.py,
+# 2027-01-02): within torch's tolerance, with only bf16's rounding left of a sum that
+# cancels, past the tolerance, refused by name. With HiFi3 none is past it.
+SAMPLES = (54659, 110, 38, 6012)
 # The operators of docs/measured.md whose error is shown; bf16's own rounding, its rms.
 ERRORS_SHOWN = (
     "matmul 1024",
@@ -591,17 +587,12 @@ EXCHANGED = [
     ("forward", "_to_copy", "images, gathered", 1, 0.79),
 ]
 # examples/diffusion.py --every 100 on one card: (step, the mean loss of the last 100,
-# the loss on held-out images), and the run's parts in order, seconds.
+# the loss on held-out images).
 FIRST_RUN = [
     (0, None, None),
     (100, 0.5039, 0.2162),
     (200, 0.1918, 0.1685),
     (400, 0.1668, 0.1569),
-]
-FIRST_SPANS = [("start", 3.6)] + [
-    span
-    for steps in (9.9, 9.8, 9.7, 9.9)
-    for span in (("steps", steps), ("held-out images", 2.2), ("pictures", 2.1))
 ]
 # One call: (what, sizes, family, its name in OPERATORS_US).
 ONE_CALL = [

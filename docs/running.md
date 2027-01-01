@@ -230,3 +230,10 @@ that hid another of the same name once changed 13 commands of a kernel nobody ha
 
 Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py` says
 how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.
+
+The last time on two cards, 2027-01-02, 54,807 samples ran. 54,659 were within torch's tolerance, and in 110 only
+bfloat16's rounding of a sum that cancels was left. 38 were past the tolerance, in seven operators of the matrix unit
+(attention, multi-head attention, 2-D and 3-D convolutions, transposed 1-D and 2-D ones, `bilinear`), at the two passes
+a product takes by default; with `KOMOREBI_NN_FIDELITY=HiFi3` none of theirs is. 6,012 were refused by name. An operator
+counts as running where at least half of its samples do, in the first of bfloat16, float32, int64 and complex64 that it
+has: 584 of 663 (`docs/images/count_families.py`).

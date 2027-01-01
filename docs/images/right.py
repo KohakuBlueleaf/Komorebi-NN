@@ -35,13 +35,14 @@ TIMES = 8  # what a difference is multiplied by, to be seen
 
 def panel_samples(s, y):
     """Torch's samples as one bar, and the line that compares."""
-    c, height = s.c, 136
-    runs, refused, rounded = measured.SAMPLES
+    c, height = s.c, 158
+    within, rounded, past, refused = measured.SAMPLES
+    runs = within + rounded + past
     panel_frame(
         s,
         y,
         height,
-        "every operator, on torch's own samples: none is wrong",
+        f"torch's own samples: {within:,} of {runs:,} within its tolerance",
         "tests/face/operators_on_cards.py",
         CARD,
     )
@@ -49,12 +50,19 @@ def panel_samples(s, y):
     cut = wide * runs / (runs + refused)
     s.rect(LEFT, y + 40, cut - 2, 30, c[CARD][1], c[CARD][0], rx=2)
     s.rect(LEFT + cut, y + 40, wide - cut, 30, "none", c["mute"], rx=2, dash="4 3")
-    s.text(LEFT + 10, y + 60, f"{runs:,} run on the cards", 12, None, True)
-    s.text(LEFT + cut + 10, y + 60, f"{refused:,} refused by name", 12)
+    said = f"{runs:,} run on two cards; {refused:,} are refused by name"
+    s.text(LEFT + 10, y + 60, said, 12, None, True)
+    s.text(LEFT + cut + 10, y + 60, f"{refused:,}", 12)
+    said = (
+        f"{rounded} where only bf16's rounding of a sum that cancels is left",
+        f"{past} past it, in seven operators of the matrix unit; with HiFi3 0",
+    )
+    for x, line in zip((LEFT, LEFT + 384), said, strict=True):
+        s.text(x, y + 90, line, 12)
     code_rows(
         s,
         LEFT + 10,
-        y + 82,
+        y + 104,
         CARD,
         lines(
             "tests/face/test_operators.py",

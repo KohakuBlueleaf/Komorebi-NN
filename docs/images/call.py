@@ -1,8 +1,6 @@
 """docs/images/call-{light,dark}.svg: what happens to a line of Python: its way to the
-queue, its command word by word, the card that runs it, and what each part takes.
+queue, its command word by word, and the card that runs it.
 python docs/images/call.py"""
-
-import math
 
 import measured
 from card import (
@@ -27,8 +25,6 @@ NATIVE = "src/komorebi_nn/native/"
 THREAD = NATIVE + "queue/thread/queue.c"
 FIRST, AGAIN = measured.PLANNING_US
 GIVEN, KERNEL = measured.CALL_US
-*NEW, OTHER = measured.NEW_SHAPE_US
-WHOLE = measured.NEW_SHAPE_MODEL_MS
 LINES = measured.WAITS[1][1]  # of the list, for this command
 
 
@@ -342,62 +338,6 @@ def panel_card(s, y):
     return height
 
 
-def panel_scale(s, y):
-    """Every time of the chapter on one logarithmic axis."""
-    c = s.c
-    height = 166
-    panel_frame(
-        s,
-        y,
-        height,
-        "what each part takes, on one scale",
-        "shapes.py, timeline.py",
-        "a",
-    )
-    left, right, axis = LEFT + 8, END - 8, y + 128
-    least, most = math.log10(0.2), math.log10(1e5)
-
-    def at(us):
-        return left + (math.log10(us) - least) / (most - least) * (right - left)
-
-    # one shape again and again, and a shape's first time
-    s.line(left, axis, right, axis, c["rule"], 1.2, head=False)
-    for power, name in (
-        (0, "1 µs"),
-        (1, "10"),
-        (2, "100"),
-        (3, "1 ms"),
-        (4, "10"),
-        (5, "100"),
-    ):
-        x = at(10**power)
-        s.line(x, axis - 4, x, axis + 4, c["rule"], 1.2, head=False)
-        s.text(x, axis + 19, name, 12, c["mute"], anchor="middle")
-    empty = sum(us for name, us in measured.QUEUE_US.items() if name != "line")
-    marks = [
-        (AGAIN, "a", "its plan, looked up", f"{AGAIN} µs", 0),
-        (empty, "w", "an empty call", f"{empty:.1f} µs", 1),
-        (GIVEN, "k", "one call on the host", f"{GIVEN:.0f} µs", 0),
-        (KERNEL, "a", "the product, 128 images", f"{KERNEL} µs; 160: {OTHER} µs", 1),
-        (
-            sum(NEW) / 2,
-            "e",
-            "the first call with 160, once",
-            f"{sum(NEW) / 2000:.1f} ms",
-            0,
-        ),
-    ]
-    for us, hue, name, value, low in marks:
-        x, ty = at(us), y + (92 if low else 52)
-        s.line(x, ty + 6, x, axis - 6, c[hue][0], 1.4, head=False)
-        s.add(f'<circle cx="{x:.1f}" cy="{axis}" r="5.5" fill="{c[hue][0]}"/>', 2)
-        last = us in (empty, sum(NEW) / 2)  # no room behind it
-        side = {"anchor": "end"} if last else {}
-        s.text(x - 5 if last else x + 5, ty - 2, name, 12, **side)
-        s.text(x - 5 if last else x + 5, ty + 14, value, 12, c[hue][0], True, **side)
-    return height
-
-
 FIGURES = {
     "call-way": (panel_way, "How a line of Python becomes one command", ()),
     "call-words": (
@@ -418,7 +358,6 @@ FIGURES = {
             ("panel", "one multicast"),
         ],
     ),
-    "call-scale": (panel_scale, "What each part of a call takes, on one scale", ()),
 }
 
 
