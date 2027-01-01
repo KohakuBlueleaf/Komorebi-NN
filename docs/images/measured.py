@@ -4,15 +4,15 @@
 # filled begins
 # One card, two, a V100 in fp16: ms a step.
 MODELS_MS = {
-    "SDXL U-Net, a step with guidance": (178.3, None, 298.9),
-    "SDXL U-Net, its blocks compiled": (150.7, None, None),
-    "SDXL VAE, decoding": (191.6, None, 262.3),
+    "SDXL U-Net, a step with guidance": (180.8, None, 298.9),
+    "SDXL U-Net, its blocks compiled": (153.1, None, None),
+    "SDXL VAE, decoding": (174.2, None, 262.3),
     "ViT-B/16, 32 images": (19.0, None, 24.6),
     "ViT-B/16, one image": (2.4, None, 8.5),
-    "Diffusion transformer, 7.4 M": (65.8, 40.6, 60.8),
-    "Diffusion transformer, 32.6 M": (184.5, 109.2, 178.3),
+    "Diffusion transformer, 7.4 M": (65.8, 40.8, 60.8),
+    "Diffusion transformer, 32.6 M": (184.5, 109.3, 178.3),
     "Vision transformer, 4.8 M": (25.7, 17.8, 26.0),
-    "Language model, 4.8 M": (27.9, 18.5, 26.1),
+    "Language model, 4.8 M": (27.7, 18.5, 26.1),
     "ResNet-18, 11.2 M": (19.5, None, 18.9),
 }
 # Ours, TT-NN's fastest, a V100 in fp16: us a call.
@@ -26,9 +26,9 @@ OPERATORS_US = {
     "conv2d 3x3, 512 ch, 64 x 64": (172.7, 122.8, 283.1),
     "conv2d 3x3, 1280 ch, 32 x 32": (199.7, 173.0, 605.8),
     "conv2d 3x3, 320 ch, 128 x 128": (241.7, 214.4, 544.1),
-    "attention 1 x 8 x 1024 x 64": (62.5, 202.4, 114.0),
-    "attention 1 x 8 x 4096 x 64": (457.3, 2230.0, 1374.0),
-    "attention 1 x 8 x 1024 x 64, causal": (65.8, 166.9, 101.8),
+    "attention 1 x 8 x 1024 x 64": (62.4, 202.4, 114.0),
+    "attention 1 x 8 x 4096 x 64": (460.6, 2230.0, 1374.0),
+    "attention 1 x 8 x 1024 x 64, causal": (65.9, 166.9, 101.8),
     "layer norm 4 x 1024 x 1280": (65.8, 29.6, 37.8),
     "group norm 1 x 320 x 128 x 128": (70.8, 203.3, 182.6),
     "softmax 8 x 1024 x 1024": (90.4, 136.4, 51.2),
@@ -38,7 +38,7 @@ OPERATORS_US = {
     "concat two 1 x 320 x 128 x 128, dim 1": (97.9, 33.5, 45.9),
     "permute 2 x 320 x 128 x 128 to 0231": (171.4, 145.0, 194.2),
     "transpose 4096 x 4096": (171.0, 52.5, 319.2),
-    "embedding 8 x 512 of 32000 x 1024": (256.1, 38.8, 24.0),
+    "embedding 8 x 512 of 32000 x 1024": (53.5, 38.8, 24.0),
     "gather 1024 of 8 x 32000, dim 1": (55.6, 179.6, 14.0),
     "sort 8 x 32000": (778.3, 2830.0, 109.6),
     "topk 50 of 8 x 32000": (108.5, 173.6, 104.9),
@@ -55,8 +55,8 @@ FOUR_IMAGES = (9.6, 1.9, 0.0, 6.3, 1.1)
 # two cards: how many, the least, the most.
 GAIN = [
     ("diffusion.py", "512 images", 239.0, 129.5),
-    ("diffusion.py", "128 images", 65.8, 40.6),
-    ("language.py", "64 texts", 27.9, 18.5),
+    ("diffusion.py", "128 images", 65.8, 40.8),
+    ("language.py", "64 texts", 27.7, 18.5),
     ("classifier.py", "256 images", 25.7, 17.8),
     ("diffusion.py", "32 images", 21.8, 20.3),
 ]

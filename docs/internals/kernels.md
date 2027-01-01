@@ -1164,22 +1164,22 @@ as a model's calls wait for one another:
 
 | Heads x queries x keys | waited for, us | in a row, us | each after the one before, us |
 |---|---:|---:|---:|
-| 10 x 1 x 128 | 23.1 | 12.1 | 12.1 |
-| 10 x 1 x 1024 | 33.7 | 19.6 | 20.4 |
-| 10 x 1 x 4096 | 55.7 | 28.2 | 42.5 |
-| 10 x 128 x 128 | 25.5 | 13.2 | 13.3 |
-| 10 x 256 x 256 | 34.7 | 20.2 | 21.5 |
-| 20 x 256 x 256 | 37.3 | 24.3 | 26.0 |
-| 10 x 512 x 512 | 49.5 | 31.3 | 35.9 |
-| 10 x 1024 x 77 | 33.1 | 18.6 | 20.3 |
-| 10 x 4096 x 77 | 62.5 | 45.0 | 51.0 |
-| 20 x 4096 x 77 | 105.5 | 74.6 | 91.1 |
-| 10 x 1024 x 1024 | 84.5 | 68.9 | 73.0 |
-| 10 x 4096 x 4096 | 585.0 | 558.7 | 571.9 |
-| 8 x 512 x 512, causal | 45.4 | 33.2 | 33.2 |
-| 12 x 1024 x 1024, causal | 82.6 | 72.9 | 72.9 |
-| 96 x 1024 x 1024, causal | 348.7 | 326.1 | 339.1 |
-| 16 x 2048 x 2048, causal | 209.2 | 190.3 | 194.8 |
+| 10 x 1 x 128 | 23.4 | 12.1 | 12.1 |
+| 10 x 1 x 1024 | 33.6 | 19.7 | 20.4 |
+| 10 x 1 x 4096 | 55.4 | 28.1 | 42.6 |
+| 10 x 128 x 128 | 25.9 | 13.1 | 13.3 |
+| 10 x 256 x 256 | 34.7 | 20.3 | 21.4 |
+| 20 x 256 x 256 | 37.6 | 24.3 | 26.0 |
+| 10 x 512 x 512 | 49.3 | 31.3 | 35.9 |
+| 10 x 1024 x 77 | 33.0 | 18.5 | 20.3 |
+| 10 x 4096 x 77 | 62.9 | 45.0 | 50.8 |
+| 20 x 4096 x 77 | 106.6 | 76.4 | 90.8 |
+| 10 x 1024 x 1024 | 84.6 | 68.7 | 73.0 |
+| 10 x 4096 x 4096 | 582.7 | 554.6 | 571.8 |
+| 8 x 512 x 512, causal | 45.5 | 33.2 | 33.2 |
+| 12 x 1024 x 1024, causal | 84.7 | 73.1 | 73.1 |
+| 96 x 1024 x 1024, causal | 347.0 | 326.1 | 335.2 |
+| 16 x 2048 x 2048, causal | 210.3 | 190.2 | 199.1 |
 
 The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
 
@@ -1240,10 +1240,10 @@ In two, whatever the number of keys, because a core holds sums of its own rows a
 
 | Batch x heads x queries x keys x width | commands | gradients, us | composed, us |
 |---|---:|---:|---:|
-| 128 x 4 x 256 x 256 x 64 | 1 | 551 | 2,063 |
-| 2 x 20 x 1024 x 1024 x 64 | 2 | 782 | 2,383 |
-| 2 x 10 x 4096 x 77 x 64 | 1 | 240 | 567 |
-| 2 x 10 x 4096 x 4096 x 64 | 2 | 5,014 | 17,396 |
+| 128 x 4 x 256 x 256 x 64 | 1 | 555 | 2,068 |
+| 2 x 20 x 1024 x 1024 x 64 | 2 | 782 | 2,384 |
+| 2 x 10 x 4096 x 77 x 64 | 1 | 243 | 571 |
+| 2 x 10 x 4096 x 4096 x 64 | 2 | 4,918 | 17,316 |
 
 The rms error over the rms of the float64 result, normal inputs, is 8.7e-3 for dq and dk and 6.4e-3 for dv at HiFi2, at
 256 to 16,384 keys. Where all tokens are much alike, dq's is 2.7e-2 in one command and 1.0e-2 in two.

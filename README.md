@@ -21,9 +21,9 @@ with the times where a V100 or TT-NN is faster in red.*
 
 | Program | One card | Two cards | V100 |
 |---|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **178&nbsp;ms** | | 299&nbsp;ms |
-| The same with its blocks compiled | **151&nbsp;ms** | | |
-| SDXL VAE, decoding 1024 x 1024 | **192&nbsp;ms** | | 262&nbsp;ms |
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **181&nbsp;ms** | | 299&nbsp;ms |
+| The same with its blocks compiled | **153&nbsp;ms** | | |
+| SDXL VAE, decoding 1024 x 1024 | **174&nbsp;ms** | | 262&nbsp;ms |
 | An SDXL picture, 28 steps, from the prompt to the host | **5.2&nbsp;s** | | 9.1&nbsp;s |
 | Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 66&nbsp;ms | **41&nbsp;ms** | 61&nbsp;ms |
 | The same with 32.6 M parameters | 184&nbsp;ms | **109&nbsp;ms** | 178&nbsp;ms |
@@ -352,7 +352,7 @@ komorebi_nn.mesh([0, 1])
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
-  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two: with 512 images the work on the images falls from 236 to 124 milliseconds, with 128 from 64 to 37, while the norm, AdamW and the average take about 1 on one card and on two and the exchanges 1; a step of 4 images on two cards takes 19 milliseconds, of which the cards wait 6 for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.44 for the classifier, 1.62 with 128 images, 1.51 for the language model, 1.07 with 32.">
+  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two: with 512 images the work on the images falls from 236 to 124 milliseconds, with 128 from 64 to 37, while the norm, AdamW and the average take about 1 on one card and on two and the exchanges 1; a step of 4 images on two cards takes 19 milliseconds, of which the cards wait 6 for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.44 for the classifier, 1.61 with 128 images, 1.50 for the language model, 1.07 with 32.">
 </picture>
 
 *Two cards, joined by four links, on the same training step: each takes half of the images, and the gradients of all
@@ -436,20 +436,20 @@ are here too. All of it, with the commands, the versions and the machine's load:
 
 | Program, ms a step | Batch | One card | Two cards | V100 | Card / V100 |
 |---|---|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **178.3** | – | 298.9 | 0.60 |
-| SDXL U-Net, its blocks compiled | 2 latents | **150.7** | – | – | – |
-| SDXL VAE, decoding | 1 latent | **191.6** | – | 262.3 | 0.73 |
+| SDXL U-Net, a step with guidance | 2 latents | **180.8** | – | 298.9 | 0.60 |
+| SDXL U-Net, its blocks compiled | 2 latents | **153.1** | – | – | – |
+| SDXL VAE, decoding | 1 latent | **174.2** | – | 262.3 | 0.66 |
 | ViT-B/16, 32 images | 32 images | **19.0** | – | 24.6 | 0.77 |
 | ViT-B/16, one image | 1 image | **2.4** | – | 8.5 | 0.28 |
-| Diffusion transformer, 7.4 M | 128 images | 65.8 | **40.6** | 60.8 | 1.08 |
-| Diffusion transformer, 32.6 M | 128 images | 184.5 | **109.2** | 178.3 | 1.03 |
+| Diffusion transformer, 7.4 M | 128 images | 65.8 | **40.8** | 60.8 | 1.08 |
+| Diffusion transformer, 32.6 M | 128 images | 184.5 | **109.3** | 178.3 | 1.03 |
 | Vision transformer, 4.8 M | 256 images | 25.7 | **17.8** | 26.0 | 0.99 |
-| Language model, 4.8 M | 64 x 256 characters | 27.9 | **18.5** | 26.1 | 1.07 |
+| Language model, 4.8 M | 64 x 256 characters | 27.7 | **18.5** | 26.1 | 1.06 |
 | ResNet-18, 11.2 M | 128 images | 19.5 | – | **18.9** | 1.03 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
-  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 178 ms on one card and 299 on a V100, the VAE 192 and 262, ViT-B/16 on 32 images 19.0 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 65.8 ms on one card, 40.6 on two, 60.8 on the V100; of 32.6 M 184, 109 and 178; a vision transformer 25.7, 17.8 and 26.0, a language model 27.9, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
+  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 181 ms on one card and 299 on a V100, the VAE 174 and 262, ViT-B/16 on 32 images 19.0 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 65.8 ms on one card, 40.8 on two, 60.8 on the V100; of 32.6 M 184, 109 and 178; a vision transformer 25.7, 17.8 and 26.0, a language model 27.7, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
 </picture>
 
 *A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward,
@@ -461,7 +461,7 @@ transformer; two cards are ahead on all that were measured. The V100 has not run
 
 | Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
 |---|---:|---:|---:|---:|
-| one card, bf16 | 5.21 | 180.8 | 234 | 4.69 |
+| one card, bf16 | 5.24 | 184.4 | 194 | 4.69 |
 | V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
 | one card, bf16, HiFi3 | 5.94 | 207.7 | 245 | 3.46 |
 
@@ -476,7 +476,7 @@ in the cores' own memory, split as one shape needs it. Both take two passes for 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-operators-dark.svg">
-  <img src="docs/images/results-operators-light.svg" width="880" alt="Bars for 25 operators in four panels: Komorebi-NN, TT-NN at its fastest, a V100, and a black mark for the least time the card could take. Against the V100 the card is ahead in most products and convolutions, such as 673 against 1,747 microseconds for a product of 4096 cubed. Against TT-NN it is ahead in attention, 457 against 2,230 for 4,096 tokens and 66 against 167 for 1,024 with a causal mask, in group norm, softmax, gelu, gather, sort and topk, and in the largest product; it is behind in the convolutions, and where TT-NN keeps the tensors in the cores' memory, as in an addition, 146 against 6. Far behind both: an embedding, 256 against 39 and 24.">
+  <img src="docs/images/results-operators-light.svg" width="880" alt="Bars for 25 operators in four panels: Komorebi-NN, TT-NN at its fastest, a V100, and a black mark for the least time the card could take. Against the V100 the card is ahead in most products and convolutions, such as 673 against 1,747 microseconds for a product of 4096 cubed. Against TT-NN it is ahead in attention, 461 against 2,230 for 4,096 tokens and 66 against 167 for 1,024 with a causal mask, in group norm, softmax, gelu, gather, sort and topk, and in the largest product; it is behind in the convolutions, and where TT-NN keeps the tensors in the cores' memory, as in an addition, 146 against 6. Behind both: an embedding, 54 against 39 and 24.">
 </picture>
 
 *Microseconds a call. The two columns at the right are our time over theirs: under 1 we are faster, in bold where by
@@ -493,9 +493,9 @@ more than 3 %.*
 | conv2d 3x3, 512 ch, 64 x 64 | 172.7 | 147.2 | **122.8** | 283.1 |
 | conv2d 3x3, 1280 ch, 32 x 32 | 199.7 | 191.4 | **173.0** | 605.8 |
 | conv2d 3x3, 320 ch, 128 x 128 | 241.7 | 276.3 | **214.4** | 544.1 |
-| attention 1 x 8 x 1024 x 64 | **62.5** | 202.4 | 202.4 | 114.0 |
-| attention 1 x 8 x 4096 x 64 | **457.3** | 2,230 | 2,230 | 1,374 |
-| attention 1 x 8 x 1024 x 64, causal | **65.8** | 166.9 | 166.9 | 101.8 |
+| attention 1 x 8 x 1024 x 64 | **62.4** | 202.4 | 202.4 | 114.0 |
+| attention 1 x 8 x 4096 x 64 | **460.6** | 2,230 | 2,230 | 1,374 |
+| attention 1 x 8 x 1024 x 64, causal | **65.9** | 166.9 | 166.9 | 101.8 |
 | layer norm 4 x 1024 x 1280 | 65.8 | 98.2 | **29.6** | 37.8 |
 | group norm 1 x 320 x 128 x 128 | **70.8** | 1,385 | 203.3 | 182.6 |
 | softmax 8 x 1024 x 1024 | 90.4 | 163.6 | 136.4 | **51.2** |
@@ -505,25 +505,25 @@ more than 3 %.*
 | concat two 1 x 320 x 128 x 128, dim 1 | 97.9 | 110.7 | **33.5** | 45.9 |
 | permute 2 x 320 x 128 x 128 to 0231 | 171.4 | 838.0 | **145.0** | 194.2 |
 | transpose 4096 x 4096 | 171.0 | 173.8 | **52.5** | 319.2 |
-| embedding 8 x 512 of 32000 x 1024 | 256.1 | 42.5 | 38.8 | **24.0** |
+| embedding 8 x 512 of 32000 x 1024 | 53.5 | 42.5 | 38.8 | **24.0** |
 | gather 1024 of 8 x 32000, dim 1 | 55.6 | 340.8 | 179.6 | **14.0** |
 | sort 8 x 32000 | 778.3 | 3,156 | 2,830 | **109.6** |
 | topk 50 of 8 x 32000 | 108.5 | 177.9 | 173.6 | **104.9** |
 
-With both in DRAM, TT-NN is faster at an embedding, six times, and by 17 to 19 % at a convolution of 512 channels and
-a product of 32 rows; six more are within 5 %, and we are faster at the other 16. With its tensors in the cores'
+With both in DRAM, TT-NN is faster by 26 % at an embedding and by 17 to 19 % at a convolution of 512 channels and a
+product of 32 rows; six more are within 5 %, and we are faster at the other 16. With its tensors in the cores'
 memory TT-NN is faster at 13 of the 25. The smaller the call, the better TT-NN does: at 32 rows it is ahead at
 products, `cat`, transposes and attention. And it has an attention that is faster than ours, by 11 to 28 %, if an
 error of 2.4 % instead of 0.6 % will do. All this is of a card that was not busy before. Seconds of heavy work lower
 its clock: large products and convolutions then take 1.1 to 1.7 times as long, TT-NN's too, and of the convolution
-that we do faster in DRAM the two are even. [Measured](docs/measured.md#operators) has both tables. What is furthest
-from what the card could do is an embedding.
+that we do faster in DRAM the two are even. [Measured](docs/measured.md#operators) has both tables. Furthest
+from what the card could do is attention, at 13 to 22 % of it; the convolutions are at 25 to 46 %.
 
 ### Where a step's time goes
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-where-dark.svg">
-  <img src="docs/images/results-where-light.svg" width="880" alt="A bar for each of four models, cut by kernel family. SDXL U-Net, 163.4 ms: products 76, maps 47, attention 29, normalisations 12. SDXL VAE, 183.8 ms: products 102, maps 30, attention 25, normalisations 24. ViT-B/16 on 32 images, 18.6 ms: products 8.3, maps 5.4, attention 2.1. A training step of the diffusion transformer, 65.2 ms: maps 34, moves 2, reductions 8, products 15, attention 3.0, norms 3.1. Below, the five longest calls of each.">
+  <img src="docs/images/results-where-light.svg" width="880" alt="A bar for each of four models, cut by kernel family. SDXL U-Net, 163.6 ms: products 77, maps 45, attention 29, normalisations 12. SDXL VAE, 164.1 ms: products 102, maps 30, normalisations 24, attention 5. ViT-B/16 on 32 images, 18.5 ms: products 8.2, maps 5.4, attention 2.1. A training step of the diffusion transformer, 65.3 ms: maps 34, moves 2, reductions 8, products 15, attention 3.1, norms 3.0. Below, the five longest calls of each.">
 </picture>
 
 *By the card's own clock, at the begin and the end of every command. Below, the longest calls with the shapes of their
@@ -532,10 +532,10 @@ card that was not busy before; the table above has steps over several seconds.*
 
 | ms | Step | Commands | product | map | attention | normalize | reduce | move | nothing runs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net | 163.4 | 1681 | 75.5 | 46.7 | 28.9 | 11.9 | 0 | 0.3 | 0.1 |
-| SDXL VAE | 183.8 | 122 | 101.8 | 30.0 | 24.9 | 23.8 | 0 | 3.4 | 0 |
-| ViT-B/16, 32 images | 18.6 | 153 | 8.3 | 5.4 | 2.1 | 1.7 | 0 | 1.1 | 0 |
-| diffusion, training | 65.2 | 892 | 14.7 | 33.7 | 3.0 | 3.1 | 7.9 | 2.5 | 0.0 |
+| SDXL U-Net | 163.6 | 1681 | 77.0 | 45.4 | 28.9 | 11.9 | 0 | 0.3 | 0.1 |
+| SDXL VAE | 164.1 | 122 | 102.0 | 30.0 | 5.0 | 23.8 | 0 | 3.4 | 0 |
+| ViT-B/16, 32 images | 18.5 | 153 | 8.2 | 5.4 | 2.1 | 1.7 | 0 | 1.1 | 0 |
+| diffusion, training | 65.3 | 892 | 14.9 | 33.6 | 3.1 | 3.0 | 8.0 | 2.5 | 0.0 |
 
 In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients,
 the optimizer and the averaged weights are elementwise arithmetic.
@@ -558,7 +558,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Repaired on 2026-12-26 | builds from before gave attention's gradients for queries and keys wrong, without an error, where tokens are much alike: in the third step of a ViT-H/16 from random weights the last block's queries' gradient was 240 % off, now 4 % (9 % on the CPU in bfloat16). If a training of yours may have met this, update and train it again |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
-| Slow so far | attention in float32, `embedding`, attention with heads of 512, the first call with a new shape, max pooling in float32 |
+| Slow so far | attention in float32, attention with heads wider than 640 or a mask that learns, `grid_sample`, a loss of images with the classes at dim 1, the first call with a new shape, max pooling in float32 |
 | Cards | one or two Blackhole P150A |
 | Install | from source; no wheel on PyPI yet |
 
