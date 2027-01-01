@@ -58,11 +58,11 @@ Milliseconds a step.
 | ResNet-18, 11.2 M | 128 images | 19.5 | not measured yet | **18.9** | 1.03 | not measured yet | not measured yet |
 
 - The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the
-  VAE's
-  inputs are random numbers here; the pictures below are real ones.
+  VAE's inputs are random numbers here; the pictures below are real ones.
 - **Its blocks compiled** is `unet.compile_repeated_blocks()` of diffusers; the first step, 1.7 s, holds the tracing.
-  The V100
-  has not run it so: 151 ms against its 299 compares a compiled step with one that is not.
+  The V100 has not run it so: 151 ms against its 299 compares a compiled step with one that is not. In most runs one
+  of the first 50 steps takes 0.4 to 0.5 s: Python's garbage collector then goes through all objects once, which the
+  compiling left due.
 - ViT-B/16 is `transformers`' model at 224 x 224, with weights drawn at random.
 - The trainings are those of [examples](../examples) on random data: forward, backward, the clipping of the gradients
   and
@@ -222,7 +222,9 @@ python docs/measure/operators.py --device ttnn --best --after 3 --out times
 One call over and over is the worst case. The steps of a model mix heavy calls with light ones and are timed for as
 long as a model runs ([Models](#models)): the U-Net's rise from 164 ms to about 179 in two seconds and stay. TT-NN's
 product of 4096 cubed went up to some 2,200 µs in two of six runs, at about 990 MHz; we do not know why, and the
-median is given.
+median is given. Cards differ: of our two, one settles at 800 MHz in that product and the other at 862, and a step of
+the U-Net takes 179 and 172 ms on them. The U-Net's rows are of the slower one, and so were both runs in which TT-NN's
+went up.
 
 ### By size
 
