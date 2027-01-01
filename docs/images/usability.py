@@ -10,7 +10,7 @@ from card import (
     key_row,
     write,
 )
-from draw import picture, width
+from draw import width
 
 TALL = 400
 
@@ -136,20 +136,6 @@ def own_tall(theme):
     return s.finish(506)
 
 
-def drawn(theme):
-    """What the example's network draws after training, on the card and on a V100."""
-    s = Svg(theme, "Pictures learned on the card and on a V100")
-    for k, (name, label) in enumerate((("card", "one card"), ("v100", "V100"))):
-        x = 2 + 404 * k
-        frame(s, x, 2, 394, 128, "r" if k == 0 else "g", label)
-        s.add(
-            f'<image x="{x + 14}" y="38" width="320" height="80" '
-            f'style="image-rendering:pixelated" '
-            f'href="{picture(f"learned-{name}.png")}"/>'
-        )
-    return s.finish(132)
-
-
 def closer(theme):
     """The way of a call on the host, and from its last box the card that takes it."""
     s = Svg(theme, "A call, from its line to the cores")
@@ -170,4 +156,3 @@ if __name__ == "__main__":
     write("own", own)
     write("own-tall", own_tall)
     write("call-closer", closer)
-    write("learned", drawn)

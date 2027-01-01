@@ -1,9 +1,9 @@
 """Draws docs/images/right-{light,dark}.svg: how the numbers are checked: torch's own
-samples, single calls against float64, a training beside a V100's, and a picture beside
-its reference in float32.
+samples, single calls against float64, a training beside PyTorch's on CUDA, and a
+picture beside its reference in float32.
 
     python docs/images/right.py
-    python docs/images/right.py --pictures FLOAT32 CARD V100_BF16 V100_FP16
+    python docs/images/right.py --pictures FLOAT32 CARD CUDA_BF16 CUDA_FP16
 
 The second form first makes right-pictures.jpg from four pictures of
 docs/measure/picture.py."""
@@ -25,7 +25,7 @@ from draw import picture
 from results import number, table
 
 LEFT, END = BOX_X + 14, RIGHT - 14
-CARD, SECOND, TTNN, V100 = "a", "p", "b", "g"
+CARD, SECOND, TTNN, CUDA = "a", "p", "b", "g"
 SHEET = "right-pictures.jpg"
 SIDE, STRIP = 186, 100  # of a whole picture and of a detail, as drawn
 DETAILS = ((375, 190, 248), (250, 750, 285))  # x, y, width in the picture's pixels
@@ -89,19 +89,18 @@ def panel_errors(s, y):
         CARD,
     )
     x0, x1 = LEFT + 250, END - 10
-    least, most = math.log10(1.5e-4), math.log10(1.5e-2)
+    least, most = math.log10(1.2e-3), math.log10(1.5e-2)
 
     def at(error):
         return x0 + (math.log10(error) - least) / (most - least) * (x1 - x0)
 
     base = top + each * len(rows)
-    for tick, name in ((2e-4, "0.0002"), (1e-3, "0.001"), (5e-3, "0.005")):
+    for tick, name in ((2e-3, "0.002"), (5e-3, "0.005"), (1e-2, "0.01")):
         s.line(at(tick), top - 6, at(tick), base, c["line"], 1, head=False)
         s.text(at(tick), base + 17, name, 12, c["mute"], anchor="middle")
     bf16 = at(measured.BF16_ROUNDING)
     s.line(bf16, top - 8, bf16, base, c[CARD][0], 1.4, "4 3", head=False)
     for error, hue, name in (
-        (2.1e-4, V100, "V100, fp16"),
         (measured.BF16_ROUNDING, CARD, "the card; dashed, bf16's rounding"),
         (5.8e-3, TTNN, "TT-NN"),
     ):
@@ -111,7 +110,6 @@ def panel_errors(s, y):
         s.text(LEFT, ry + 4, row["Operator"], 12)
         s.line(x0, ry, x1, ry, c["line"], 1, head=False)
         shown = (
-            ("V100, fp16", V100, 5.5),
             ("TT-NN", TTNN, 8),  # wider: under ours where the two are equal
             ("Error: Komorebi-NN", CARD, 5),
         )
@@ -132,7 +130,7 @@ def panel_training(s, y):
         s,
         y,
         height,
-        "a whole training: as many right answers as on a V100",
+        "a whole training: as many right answers as with PyTorch on CUDA",
         "examples/classifier.py",
         CARD,
     )
@@ -192,7 +190,7 @@ def panel_picture(s, y):
     x, top = LEFT, y + 66
     wide = 4 * SIDE
     gap = (END - LEFT - wide) / 3
-    names = ("V100, fp32: the reference", "card, bf16", "V100, bf16", "V100, fp16")
+    names = ("CUDA, fp32: the reference", "card, bf16", "CUDA, bf16", "CUDA, fp16")
     away = (None, *measured.PIXELS_APART)
     s.add(
         f'<defs><image id="sheet" x="0" y="0" width="{wide}" height="{tall}" '
@@ -201,7 +199,7 @@ def panel_picture(s, y):
     )
     for k, (name, far) in enumerate(zip(names, away, strict=True)):
         cx = x + k * (SIDE + gap)
-        hue = CARD if name.startswith("card") else V100
+        hue = CARD if name.startswith("card") else CUDA
         s.text(cx, y + 54, name, 12, c[hue][0], True)
         down = tall if far is not None else tall - SIDE
         s.add(
@@ -220,7 +218,7 @@ def panel_picture(s, y):
         ("In bf16 both devices lose some", c["mute"]),
         ("bars of the gate. The card's", c["mute"]),
         ("stone came out taller, the", c["mute"]),
-        ("V100's did not.", c["mute"]),
+        ("one on CUDA did not.", c["mute"]),
     )
     for i, (line, colour) in enumerate(said):
         s.text(x, ry + 20 + 18 * i + (8 if colour else 0), line, 12, colour)
@@ -236,7 +234,7 @@ FIGURES = {
     "right-errors": (panel_errors, "The error of single calls against float64", ()),
     "right-training": (
         panel_training,
-        "A training on one card, on two and on a V100",
+        "A training on one card, on two and with PyTorch on CUDA",
         (),
     ),
     "right-picture": (panel_picture, "One SDXL picture drawn four times", ()),

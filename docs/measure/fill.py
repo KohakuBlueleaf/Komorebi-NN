@@ -31,27 +31,18 @@ NUMBERS = REPO / "docs/images/measured.py"
 KERNELS = REPO / "docs/internals/kernels.md"
 sys.path[:0] = [str(Path(__file__).parent), str(NUMBERS.parent)]
 
-# models.py's name: the row's name in the tables, and in the README's first one.
+# models.py's name: the row's name in the tables.
 MODELS = {
-    "unet": (
-        "SDXL U-Net, a step with guidance",
-        "SDXL U-Net, a step with guidance, 1024 x 1024",
-    ),
-    "unet-compiled": (
-        "SDXL U-Net, its blocks compiled",
-        "The same with its blocks compiled",
-    ),
-    "vae": ("SDXL VAE, decoding", "SDXL VAE, decoding 1024 x 1024"),
-    "vit32": ("ViT-B/16, 32 images", None),
-    "vit1": ("ViT-B/16, one image", None),
-    "dit": (
-        "Diffusion transformer, 7.4 M",
-        "Training a diffusion transformer, 7.4 M parameters, a step of 128 images",
-    ),
-    "dit-large": ("Diffusion transformer, 32.6 M", "The same with 32.6 M parameters"),
-    "classifier": ("Vision transformer, 4.8 M", None),
-    "language": ("Language model, 4.8 M", None),
-    "resnet": ("ResNet-18, 11.2 M", None),
+    "unet": "SDXL U-Net, a step with guidance",
+    "unet-compiled": "SDXL U-Net, its blocks compiled",
+    "vae": "SDXL VAE, decoding",
+    "vit32": "ViT-B/16, 32 images",
+    "vit1": "ViT-B/16, one image",
+    "dit": "Diffusion transformer, 7.4 M",
+    "dit-large": "Diffusion transformer, 32.6 M",
+    "classifier": "Vision transformer, 4.8 M",
+    "language": "Language model, 4.8 M",
+    "resnet": "ResNet-18, 11.2 M",
 }
 OWN_BATCH = {
     "unet": 2, "unet-compiled": 2, "vae": 1,
@@ -176,14 +167,14 @@ def read_models(folder, pattern):
     return {key: (times, max(memory)) for key, (times, memory) in runs.items()}
 
 
-def fill_models(readme, page, folder):
+def fill_models(page, folder):
     """The tables of whole models, of memory and of batches; {(model, cards, batch):
     ms}."""
     runs, sweeps = (read_models(folder, f"{of}-*.txt") for of in ("models", "sweep"))
     for key in runs.keys() & sweeps.keys():  # one time for one thing
         runs[key][0].extend(sweeps[key][0])
         sweeps[key] = runs[key]
-    for name, (row, first) in MODELS.items():
+    for name, row in MODELS.items():
         new = {}
         for cards, column in ((1, "One card"), (2, "Two cards")):
             if (name, cards, OWN_BATCH[name]) in runs:
@@ -195,21 +186,14 @@ def fill_models(readme, page, folder):
         if not new:
             continue
         cells = {column: said(ms) for column, ms in new.items()}
-        for doc, header, v100 in (
-            (readme, "| Program, ms a step |", "V100"),
-            (page, "| Program | Batch | One card | Two cards |", "V100, fp16"),
-        ):
-            there = doc.put(header, (row,), cells, ("One card", "Two cards", v100))
-            if number(there[v100]):
-                share = number(there["One card"]) / number(there[v100])
-                doc.put(header, (row,), {"Card / V100": f"{share:.2f}"})
-        if first:
-            cells = {c: f"{number(ms):.0f}&nbsp;ms" for c, ms in cells.items()}
-            times = ("One card", "Two cards", "V100")
-            readme.put("| Program | One card |", (first,), cells, times)
+        header, v100 = "| Program | Batch | One card | Two cards |", "V100, fp16"
+        there = page.put(header, (row,), cells, ("One card", "Two cards", v100))
+        if number(there[v100]):
+            share = number(there["One card"]) / number(there[v100])
+            page.put(header, (row,), {"Card / V100": f"{share:.2f}"})
     header = "| Program | Batch | One card | V100, fp16 | Card / V100 |"
     for (name, _, size), (times, _) in sweeps.items():
-        key, ms = (MODELS[name][0], str(size)), statistics.median(times)
+        key, ms = (MODELS[name], str(size)), statistics.median(times)
         mine = [r for _, r in page.rows(header) if tuple(r.values())[:2] == key]
         share = round(ms, 1) / number(mine[0]["V100, fp16"])
         cells = {"One card": said(ms), "Card / V100": f"{share:.2f}"}
@@ -249,7 +233,7 @@ def in_dram(ways):
     return next(row for row in ways if "L1" not in row[1])
 
 
-def fill_operators(readme, page, kernels, folder):
+def fill_operators(page, kernels, folder):
     """The tables of single operators; the numbers of the sentences beside them."""
     from operators import CASES  # noqa: PLC0415
 
@@ -270,7 +254,6 @@ def fill_operators(readme, page, kernels, folder):
             }
             page.put("| Operator | TT-NN's fastest", (name,), cell)
         rivals = ("Komorebi-NN", "TT-NN, in DRAM", "TT-NN, fastest")
-        readme.put("| Operator, µs", (name,), cells, (*rivals, "V100, fp16"))
         if not name.startswith(("gather", "sort", "topk")):  # more than their bytes
             cells["The least"] = said(least[name])
             cells["Share"] = f"{part:.0f} %"
@@ -342,7 +325,7 @@ def fill_loose(page, times, ttnn, errors):
     replace_rows(page, "| Operator | Komorebi-NN | Error | TT-NN | Error |", lines)
 
 
-def fill_picture(readme, page, folder):
+def fill_picture(page, folder):
     """The table of one SDXL picture: the median of the runs' second pictures."""
     for row, files in (
         ("one card, bf16", "picture[0-9].txt"),
@@ -368,8 +351,7 @@ def fill_picture(readme, page, folder):
             "Decoding, ms": f"{last:.0f}",
             "Pixels apart": f"{apart:.2f}",
         }
-        for doc in (readme, page):
-            doc.put("| Device | Picture, s |", (row,), cells)
+        page.put("| Device | Picture, s |", (row,), cells)
 
 
 def fill_sizes(page, times, ttnn):
@@ -493,7 +475,7 @@ def fill_layout(page, name, cells):
     page.text = "\n".join(lines)
 
 
-def fill_where(readme, page, folder):
+def fill_where(page, folder):
     """A step's time by family, and its longest calls."""
     for name, row in WHERE.items():
         if not (folder / f"where-{name}.txt").exists():
@@ -510,8 +492,6 @@ def fill_where(readme, page, folder):
         if found:
             raise SystemExit(f"where-{name}.txt: no column for {list(found)}")
         page.put("| Program | Step | Commands |", (row,), cells)
-        cells.pop("scatter")
-        readme.put("| ms | Step |", (row,), cells)
         rows = []
         for line in calls[:10]:
             ms, often, family, call = line.split("\t")
@@ -576,12 +556,12 @@ def write_numbers(page, runs, shares):
         sweep = {
             int(row["Batch"]): number(row["One card"])
             for _, row in page.rows("| Program | Batch | One card | V100, fp16 | Card")
-            if row["Program"] == MODELS["dit"][0]
+            if row["Program"] == MODELS["dit"]
         }
         gain = [
-            ("language.py", "64 texts", *models[MODELS["language"][0]][:2]),
-            ("classifier.py", "256 images", *models[MODELS["classifier"][0]][:2]),
-            ("diffusion.py", "128 images", *models[MODELS["dit"][0]][:2]),
+            ("language.py", "64 texts", *models[MODELS["language"]][:2]),
+            ("classifier.py", "256 images", *models[MODELS["classifier"]][:2]),
+            ("diffusion.py", "128 images", *models[MODELS["dit"]][:2]),
         ]
         for images in (32, 512):
             two = round(statistics.median(runs["dit", 2, images]), 1)
@@ -630,48 +610,42 @@ def write_numbers(page, runs, shares):
 # Pieces of the README's text, each there once, with the names of their numbers.
 SENTENCES = (
     # what the figures show, in their alt texts
-    "makes {calls:,} calls to the device",
+    "Under it one training step of {step:.0f} milliseconds: Python gives the forward"
+    " pass in {forward:.1f}, the cores run it in {forward_ran:.0f}.",
+    "SDXL's U-Net {unet1:.0f} milliseconds, compiled {unet_compiled1:.0f}; a training"
+    " step {dit1:.0f}, on two cards {dit2:.0f}; a product {square1:.0f} microseconds,"
+    " TT-NN {square2:.0f};",
     "One training step of {calls:,} calls on four lines: Python, which gives the"
     " forward pass in {forward:.1f} milliseconds;",
     "which end the forward pass after {forward_ran:.0f} milliseconds; and the memory,",
     "in milliseconds: maps {map:.0f}, products {product:.0f}, reductions {reduce:.0f},"
-    " norms {normalize:.1f}, attention {attention:.0f}, moves {move:.1f}.",
+    " attention {attention:.1f}, norms {normalize:.1f}, moves {move:.1f}.",
     "Two cards against one: {gain512:.2f} times as fast with 512 images,",
-    # what happens to a line
-    "of the {step:.0f} ms of a step, the card waits for Python less than one.",
-    "but of the step's {calls:,} calls only about a hundred are products.",
-    "a large product, 4096 cubed, reaches {rate_4096:.0f} % of that; a small one, 1024"
-    " cubed, is over in {small:.0f} µs and reaches {rate_1024:.0f} %. The 3 x 3"
-    " convolutions here reach {rate_conv_least:.0f} to {rate_conv_most:.0f} %,",
-    # Python runs ahead
-    "A step strings {calls:,} such calls together,",
-    "in all the cores wait {late:.2f} ms for Python.",
-    # two cards
-    "A large batch is {gain512:.2f} times as fast on two cards;",
-    "With 512 of them a step falls from {ms512_1:.0f} to {ms512_2:.0f} ms,"
-    " {gain512:.2f} times as fast:",
-    "a step of 4 images took {four:.0f} ms on two cards, and for {four_late:.0f} of"
-    " them the cards waited",
-    "With 32 images one card needs {ms32_1:.0f} ms, and three runs on two cards took"
-    " {ms32_least} to {ms32_most},",
-    "With 128 images it is {dit1:.0f} against {dit2:.0f} ms.",
-    # results
-    "the SDXL U-Net takes {unet1:.0f} ms on one card and {unet0:.0f} on a V100, the"
-    " VAE {vae1:.0f} and {vae0:.0f}, ViT-B/16 on 32 images {vit321:.1f} and"
-    " {vit320:.1f}, on one image {vit11:.1f} and {vit10:.1f}.",
-    "7.4 M parameters {dit1:.1f} ms on one card, {dit2:.1f} on two, {dit0:.1f} on the"
-    " V100; of 32.6 M {dit_large1:.0f}, {dit_large2:.0f} and {dit_large0:.0f}; a vision"
-    " transformer {classifier1:.1f}, {classifier2:.1f} and {classifier0:.1f}, a"
-    " language model {language1:.1f}, {language2:.1f} and {language0:.1f}, ResNet-18"
-    " {resnet1:.0f} and {resnet0:.1f}.",
-    "such as {square1:.0f} against {square0:,.0f} microseconds for a product of 4096",
-    "ahead in attention, {long1:,.0f} against {long2:,.0f} for 4,096 tokens and"
-    " {causal1:.0f} against {causal2:.0f} for 1,024 with a causal mask,",
+    "the SDXL U-Net takes {unet1:.0f} ms on one card, {unet_compiled1:.0f} with its"
+    " blocks compiled",
+    "the VAE {vae1:.0f} and 254, ViT-B/16 on 32 images {vit321:.1f}, on one image"
+    " {vit11:.1f}.",
+    "7.4 M parameters {dit1:.1f} ms on one card and {dit2:.1f} on two; of 32.6 M"
+    " {dit_large1:.0f} and {dit_large2:.0f}; a vision transformer {classifier1:.1f} and"
+    " {classifier2:.1f}, a language model {language1:.1f} and {language2:.1f},"
+    " ResNet-18 {resnet1:.1f} on one.",
+    "ahead of both in attention, {long1:,.0f} against {long2:,.0f} microseconds for"
+    " 4,096 tokens and {causal1:.0f} against {causal2:.0f} for 1,024 with a causal"
+    " mask,",
+    "in the largest product, {square1:.0f} against {square2:.0f}.",
     "A training step of the diffusion transformer, {where:.1f} ms: maps {w_map:.0f},"
     " moves {w_move:.0f}, reductions {w_reduce:.0f}, products {w_product:.0f},"
     " attention {w_attention:.1f}, norms {w_normalize:.1f}.",
-    "7.4 M parameters: one card from {dit_16:,.0f} to {dit_1024:,.0f}, the V100",
-    "of 4.8 M: one card from {classifier_16:,.0f} to {classifier_1024:,.0f}, the V100",
+    # how it works
+    "It makes {calls:,} calls to the device.",
+    "Of the step's {calls:,} calls only about a hundred are products.",
+    "A step strings {calls:,} such calls together,",
+    "The cores wait {late:.2f} ms for Python in all.",
+    "With 32 images, three runs on two cards took {ms32_least} to {ms32_most} ms,",
+    # results
+    "the diffusion transformer of 7.4 M goes from {dit_16:,.0f} images a second at a"
+    " batch of 16 to {dit_1024:,.0f} at 1,024, the vision transformer from"
+    " {classifier_16:,.0f} to {classifier_1024:,.0f}.",
 )
 PAGE_SENTENCES = (
     "that way, against {dit0:.0f} and {dit_large0:.0f} in float16.",
@@ -706,7 +680,7 @@ def values_of(page, runs, shares, filled):
         key = "attends" if name == "attention" else name
         if key != "product":
             out[key] = max(ours / v100, v100 / ours)
-    for name, (row, _) in MODELS.items():
+    for name, row in MODELS.items():
         key = name.replace("-", "_")
         one, two, v100 = models[row]
         out |= {f"{key}1": one, f"{key}0": v100}
@@ -755,7 +729,7 @@ def values_of(page, runs, shares, filled):
             out["where"] = number(row["Step"])
     header = "| Program | Batch | One card | V100, fp16 | Card / V100 |"
     for _, row in page.rows(header):
-        name = next(n for n, (long, _) in MODELS.items() if long == row["Program"])
+        name = next(n for n, long in MODELS.items() if long == row["Program"])
         size = int(row["Batch"])
         out[f"{name}_{size}"] = size / number(row["One card"]) * 1e3
     return out
@@ -767,12 +741,12 @@ def main():
         raise SystemExit(__doc__)
     folder = Path(sys.argv[1])
     readme, page, kernels = Page(README), Page(PAGE), Page(KERNELS)
-    runs = fill_models(readme, page, folder)
+    runs = fill_models(page, folder)
     if (folder / "ops").exists():
-        fill_operators(readme, page, kernels, folder)
-    fill_picture(readme, page, folder)
+        fill_operators(page, kernels, folder)
+    fill_picture(page, folder)
     fill_kernels(kernels, folder)
-    fill_where(readme, page, folder)
+    fill_where(page, folder)
     fill_profile(readme, folder)
     shares = read_shares(folder)
     filled = write_numbers(page, runs, shares)

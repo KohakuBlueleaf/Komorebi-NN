@@ -27,13 +27,20 @@ MOTIONS = (
     (LINES, "commands"),
     (LINK, "links"),
 )
-OURS = measured.OPERATORS_US
+OURS, MODELS = measured.OPERATORS_US, measured.MODELS_MS
+TRAINED = MODELS["Diffusion transformer, 7.4 M"]
+# A model's time beside another of ours, in ms; a call's beside TT-NN's fastest, in us.
 TIMES = (
-    ("SDXL U-Net, a step", measured.MODELS_MS["SDXL U-Net, a step with guidance"], 2),
-    ("training, 7.4 M", measured.MODELS_MS["Diffusion transformer, 7.4 M"], 2),
-    ("product, 4,096 cubed", OURS["matmul 4096 x 4096 x 4096"], 1),
-    ("attention, 8 x 1,024", OURS["attention 1 x 8 x 1024 x 64"], 1),
-    ("3 x 3 convolution, 320", OURS["conv2d 3x3, 320 ch, 64 x 64"], 1),
+    (
+        "SDXL U-Net, a step",
+        MODELS["SDXL U-Net, a step with guidance"][0],
+        "compiled",
+        MODELS["SDXL U-Net, its blocks compiled"][0],
+    ),
+    ("training, 7.4 M", *TRAINED[:1], "two cards", TRAINED[1]),
+    ("product, 4,096 cubed", *OURS["matmul 4096 x 4096 x 4096"][:2]),
+    ("attention, 8 x 1,024", *OURS["attention 1 x 8 x 1024 x 64"][:2]),
+    ("3 x 3 convolution, 320", *OURS["conv2d 3x3, 320 ch, 64 x 64"][:2]),
 )
 
 
@@ -169,12 +176,12 @@ def image(s, x, y, w, h, name, pixels=False):
 
 
 def times(s, x, y, w, each):
-    """Five times, each beside the other's; the faster one is bold."""
+    """Five times, each beside another; the faster one is bold."""
     c = s.c
-    for i, (name, row, other) in enumerate(TIMES):
+    for i, (name, ours, *rest) in enumerate(TIMES):
         top = y + each * i
-        ours, theirs = row[0], row[other]
-        unit, whose = ("ms", "V100") if other == 2 else ("µs", "TT-NN")
+        unit = "ms" if len(rest) == 2 else "µs"
+        whose, theirs = rest if len(rest) == 2 else ("TT-NN", *rest)
         s.line(x, top, x + w, top, c["line"], 1, head=False)
         s.text(x, top + 16, name, 12)
         said = f"{ours:.0f} {unit}"

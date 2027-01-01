@@ -467,6 +467,14 @@ SPENT = [
 NOTHING_RAN_MS = 0.0
 # timeline ends
 
+# What Tenstorrent publishes of its own programs for a P150, ms on the card: in tt-metal
+# v0.81.1, models/demos/stable_diffusion_xl_base/tests/test_sdxl_perf.py,
+# DEVICE_PERF_EXPECTATIONS. Its U-Net runs one latent, a step with guidance two.
+PUBLISHED_MS = {
+    "SDXL U-Net, a step with guidance": 2 * 70.724,
+    "SDXL VAE, decoding": 254.384,
+}
+
 # A training step of examples/diffusion.py, 7.4 M parameters, 128 images, ms: the cards
 # in bf16, the V100 in fp16.
 TRAINING = list(
@@ -523,14 +531,14 @@ PRODUCT_TIMES = [
 MATRIX_UNITS = 2048 / 2 * 120 * 1350
 # examples/classifier.py, both in bfloat16: right answers in % after each epoch.
 RIGHT_CARD = [41.9, 51.3, 57.6, 61.4, 62.8]
-RIGHT_V100 = [41.0, 52.3, 58.1, 61.3, 62.9]
-# The same with two cards and with a V100 in float16: (name, colour, dash, right
+RIGHT_CUDA = [41.0, 52.3, 58.1, 61.3, 62.9]
+# The same with two cards and with PyTorch on CUDA: (name, colour, dash, right
 # answers, the loss on the held-out images at the end).
 CLASSIFIER = [
     ("one card, bf16", "a", None, RIGHT_CARD, 1.0595),
     ("two cards, bf16", "p", None, [40.6, 52.0, 58.0, 60.8, 62.0], 1.0683),
-    ("V100, bf16", "g", None, RIGHT_V100, 1.0588),
-    ("V100, fp16", "g", "4 3", [43.7, 53.1, 57.8, 60.6, 62.7], 1.0555),
+    ("CUDA, bf16", "g", None, RIGHT_CUDA, 1.0588),
+    ("CUDA, fp16", "g", "4 3", [43.7, 53.1, 57.8, 60.6, 62.7], 1.0555),
 ]
 # Torch's own samples of every operator (tests/face/operators_on_cards.py): run on the
 # cards, refused by name, run with only bf16's rounding left of a sum that cancels.

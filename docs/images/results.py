@@ -1,16 +1,16 @@
 """Draws the figures of the README's results, docs/images/results-*-{light,dark}.svg:
-models, operators (single calls), where (a step's time by kernel family) and batch (the
-batch grows). python docs/images/results.py
+models, operators (single calls) and where (a step's time by kernel family).
+python docs/images/results.py
 
-Every number is read from the tables of docs/measured.md when a figure is drawn."""
+The numbers are read from the tables of docs/measured.md when a figure is drawn, those
+that Tenstorrent publishes of whole models from measured.py."""
 
-import math
-
+import measured
 from card import BOX_W, BOX_X, FAMILY, REPO, RIGHT, Svg, panel_frame, width, write
 
 INSIDE, EDGE = BOX_X + 14, RIGHT - 14
 PHONE = 400  # the width of a tall figure
-CARD, SECOND, TTNN, V100 = "a", "p", "b", "g"
+CARD, SECOND, TTNN, IN_DRAM = "a", "p", "b", "g"
 
 
 def table(heading, nth=0):
@@ -61,8 +61,8 @@ def rule(s, x1, y1, x2, y2, first):
 
 
 def colours(s, hue):
-    """(line, fill) of a series; the V100's fill is dark enough to be seen."""
-    return s.c[hue][0], s.c["dram"] if hue == V100 else s.c[hue][1]
+    """(line, fill) of a series; the grey one's fill is dark enough to be seen."""
+    return s.c[hue][0], s.c["dram"] if hue == IN_DRAM else s.c[hue][1]
 
 
 def ratio(value):
@@ -94,7 +94,7 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
     height = 62 + sum(tall) + 24 + (26 if foot else 8)
     edge = s.width - 802 + EDGE
     if s.width == PHONE:
-        x0, step, note, over = 158, 2 * step, "", [("/ V100", over[0][1])]
+        x0, step, note, over = 158, 2 * step, "", over[:1]
     panel_frame(s, y, height, title, note, CARD, s.width - 4)
     marks = [("the least it could take", "bound")] if any(r[3] for r in rows) else []
     legend(s, INSIDE, y + 45, [*series, *marks])
@@ -119,7 +119,7 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
             for k in (10, 15) if cut else ():
                 at = x0 + long - k
                 s.line(at - 2, by + 13, at + 2, by - 2, c["box"], 2.5, head=False)
-            ink = c["mute"] if hue == V100 else edge
+            ink = c["mute"] if hue == IN_DRAM else edge
             s.text(x0 + long + 5, by + 9.5, said(value), 12, ink)
             by += high + 2
         if least:
@@ -135,14 +135,24 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
 
 def models(theme, wide=802):
     """Whole models: inference, training, and one picture from its parts."""
-    s = Svg(theme, "Whole models on one card, on two and on a V100", width=wide)
+    s = Svg(theme, "Whole models on one card and on two", width=wide)
     rows = table("Models")
-    three = (("one card, bf16", CARD), ("two cards", SECOND), ("V100, fp16", V100))
+    one, two = ("one card, bf16", CARD), ("two cards", SECOND)
 
     def taken(names, keys):
         found = {row["Program"]: row for row in rows}
         return [
-            (short, found[name]["Batch"], [number(found[name][k]) for k in keys], None)
+            (
+                short,
+                found[name]["Batch"],
+                [
+                    measured.PUBLISHED_MS.get(name)
+                    if k is None
+                    else number(found[name][k])
+                    for k in keys
+                ],
+                None,
+            )
             for name, short in names
         ]
 
@@ -159,12 +169,12 @@ def models(theme, wide=802):
                 ("ViT-B/16, 32 images", "ViT-B/16"),
                 ("ViT-B/16, one image", "ViT-B/16"),
             ],
-            ["One card", "V100, fp16"],
+            ["One card", None],
         ),
-        (three[0], three[2]),
+        (one, ("TT-NN, as published", TTNN)),
         (300, 50, "ms"),
         "",
-        [("card / V100", 1)],
+        [("/ TT-NN", 1)],
         220,
     )
     y = bars(
@@ -180,12 +190,12 @@ def models(theme, wide=802):
                 ("Language model, 4.8 M", "language, 4.8 M"),
                 ("ResNet-18, 11.2 M", "ResNet-18, 11.2 M"),
             ],
-            ["One card", "Two cards", "V100, fp16"],
+            ["One card", "Two cards"],
         ),
-        three,
+        (one, two),
         (300, 50, "ms"),
         "",
-        [("one card / V100", 2)],
+        [("one / two", 1)],
         220,
     )
     if wide > PHONE:
@@ -203,8 +213,8 @@ def picture(s, y):
     s.text(EDGE, y + 45, "pixels apart", 12, c["mute"], anchor="end")
     top = y + 58
     scale = grid(s, x0, x1, top, top + 48, 10, 2, "s")
-    for i, row in enumerate(table("Models", 1)[:2]):
-        by, hue = top + 6 + 22 * i, (CARD, V100)[i]
+    for i, row in enumerate(table("Models", 1)[::2]):
+        by, hue = top + 6 + 22 * i, CARD
         whole, last = number(row["Picture, s"]), number(row["Decoding, ms"]) / 1e3
         cut = (whole - last) * scale
         s.text(x0 - 9, by + 11, row["Device"], 12, anchor="end")
@@ -213,17 +223,23 @@ def picture(s, y):
         s.rect(x0 + cut, by, last * scale, 15, c["w"][1], c["w"][0], rx=1)
         s.text(x0 + whole * scale + 5, by + 11.5, f"{whole:.2f}", 12)
         s.text(EDGE, by + 11, row["Pixels apart"], 12, None, True, anchor="end")
-    line = "Pixels apart: the mean distance to the V100's float32 picture, of 255."
+    line = (
+        "Pixels apart: the mean distance to PyTorch's float32 picture on CUDA, of 255."
+    )
     s.text(INSIDE, y + height - 10, line, 12, c["mute"])
     return y + height
 
 
 def operators(theme):
     """Single operators, four panels of one scale each."""
-    s = Svg(theme, "Single operators on the card, with TT-NN and on a V100")
+    s = Svg(theme, "Single operators on one card, ours and TT-NN's")
     rows = {row["Operator"]: row for row in table("Operators")}
-    series = (("Komorebi-NN", CARD), ("TT-NN, fastest", TTNN), ("V100, fp16", V100))
-    keys = ("Komorebi-NN", "TT-NN, fastest", "V100, fp16")
+    series = (
+        ("Komorebi-NN", CARD),
+        ("TT-NN, in DRAM", IN_DRAM),
+        ("TT-NN, fastest", TTNN),
+    )
+    keys = ("Komorebi-NN", "TT-NN, in DRAM", "TT-NN, fastest")
 
     def taken(*starts):
         out = []
@@ -233,7 +249,7 @@ def operators(theme):
                 out.append((name, None, values, number(row["The least"])))
         return out
 
-    over = [("/ TT-NN", 1), ("/ V100", 2)]
+    over = [("/ DRAM", 1), ("/ fastest", 2)]
     panels = (
         (
             "Matrix products and convolutions",
@@ -251,7 +267,7 @@ def operators(theme):
             "Norms, functions, sums",
             ("layer norm", "group norm", "softmax", "gelu", "add", "sum"),
             (250, 50, "µs"),
-            "TT-NN's fastest keeps its tensors in the cores' L1; the others read DRAM.",
+            "TT-NN's fastest keeps its tensors in the cores' L1 here.",
         ),
         (
             "Moves, look-ups, order",
@@ -337,72 +353,8 @@ def calls(s, y):
     return y + 2 * high + 12
 
 
-def batch(theme):
-    """Images a second while the batch grows, for two trainings."""
-
-    def halo(x, y, text, ink):
-        """A label that keeps the lines behind it away from its figures."""
-        s.text(x, y, text, 12, ink, anchor="middle")
-        s.layers[1][-1] = s.layers[1][-1].replace(
-            "<g ",
-            f'<g stroke="{s.c["box"]}" stroke-width="700" stroke-linejoin="round" '
-            'paint-order="stroke" ',
-        )
-
-    s = Svg(theme, "Training throughput while the batch grows")
-    c, wide, high = s.c, (BOX_W - 12) / 2, 292
-    rows = table("Batch size")
-    cases = [
-        ("Diffusion transformer, 7.4 M", "Diffusion transformer, 7.4 M", 3000, 500),
-        ("Vision transformer, 4.8 M", "Vision transformer, 4.8 M", 14000, 2000),
-    ]
-    for i, (name, title, most, step) in enumerate(cases):
-        x = BOX_X + (wide + 12) * i
-        s.rect(x, 12, wide, high, c["box"], c["line"], layer=0)
-        s.text(x + 14, 34, title, 14, c[CARD][0], True)
-        s.text(x + wide - 14, 34, "images a second", 12, c["mute"], anchor="end")
-        x0, x1, top, bottom = x + 54, x + wide - 24, 66, 272
-        legend(s, x + 14, 55, [("one card, bf16", CARD), ("V100, fp16", V100)])
-        for k in range(int(most / step) + 1):
-            at = bottom - k * step / most * (bottom - top)
-            rule(s, x0, at, x1, at, k == 0)
-            s.text(x0 - 6, at + 4, f"{k * step:,}", 12, c["mute"], anchor="end")
-        mine = [r for r in rows if r["Program"] == name]
-
-        def place(size, value, x0=x0, x1=x1, top=top, bottom=bottom, most=most):
-            across = x0 + 14 + (math.log2(size) - 4) / 6 * (x1 - x0 - 28)
-            return across, bottom - value / most * (bottom - top)
-
-        for row in mine:
-            across, _ = place(number(row["Batch"]), 0)
-            s.text(across, bottom + 19, row["Batch"], 12, c["mute"], anchor="middle")
-        for key, hue, other in (
-            ("One card", CARD, "V100, fp16"),
-            ("V100, fp16", V100, "One card"),
-        ):
-            points = [
-                place(number(r["Batch"]), number(r["Batch"]) / number(r[key]) * 1000)
-                for r in mine
-            ]
-            d = "M" + " L".join(f"{a:.1f},{b:.1f}" for a, b in points)
-            s.add(f'<path d="{d}" fill="none" stroke="{c[hue][0]}" stroke-width="2"/>')
-            for (a, b), row in zip(points, mine, strict=True):
-                edge, fill = colours(s, hue)
-                s.add(
-                    f'<circle cx="{a:.1f}" cy="{b:.1f}" r="4" fill="{fill}" '
-                    f'stroke="{edge}" stroke-width="1.5"/>'
-                )
-                rate = number(row["Batch"]) / number(row[key]) * 1000
-                ink = c["mute"] if hue == "g" else c[hue][0]
-                quicker = number(row[key]) < number(row[other])
-                halo(a, b - 10 if quicker else b + 19, f"{rate:,.0f}", ink)
-        s.text(x + 14, bottom + 19, "batch", 12, c["mute"])
-    return s.finish(12 + high + 12)
-
-
 if __name__ == "__main__":
     write("results-models", models)
     write("results-models-tall", lambda theme: models(theme, PHONE))
     write("results-operators", operators)
     write("results-where", where)
-    write("results-batch", batch)

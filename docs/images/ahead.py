@@ -12,6 +12,7 @@ from card import (
     write_panels,
 )
 from draw import LETTER
+from results import number, table
 
 LEFT = BOX_X + 14
 END = RIGHT - 14
@@ -116,11 +117,11 @@ def rows_of(calls):
 
 
 def panel_spent(s, y):
-    """The step by family, and one call of some beside a V100."""
+    """The step by family, and one call of some beside TT-NN's, both in DRAM."""
     c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
     each, top = 31, y + 66
     height = 66 + each * len(measured.ONE_CALL) + 28 - 20
-    said = "half of the step is maps; the card is quicker at products"
+    said = "half of the step is maps"
     panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
     s.text(LEFT, top - 14, f"where the {measured.STEP_MS:.0f} ms go", 12, None, True)
     s.text(LEFT + 330, top - 14, "calls", 12, c["mute"], anchor="end")
@@ -141,16 +142,21 @@ def panel_spent(s, y):
         s.text(LEFT + 330, ry + 14, str(count), 12, c["mute"], anchor="end")
     x, middle = LEFT + 372, LEFT + 634
     s.text(x, top - 14, "one call", 12, None, True)
-    s.text(middle - 8, top - 14, "V100 is quicker", 12, c["mute"], anchor="end")
-    s.text(middle + 8, top - 14, "the card is", 12, c["mute"])
+    s.text(middle - 8, top - 14, "TT-NN is quicker", 12, c["mute"], anchor="end")
+    s.text(middle + 8, top - 14, "ours is", 12, c["mute"])
+    rows = {row["Operator"]: row for row in table("Operators")}
     for k, (name, sizes, family, row) in enumerate(measured.ONE_CALL):
-        ours, _, theirs = measured.OPERATORS_US[row]
+        ours, theirs = (
+            number(rows[row][side]) for side in ("Komorebi-NN", "TT-NN, in DRAM")
+        )
         ry, times = top + each * k, theirs / ours
         s.text(x, ry + 9, name, 12)
         s.text(x, ry + 21, sizes, 12, c["mute"])
-        wide = 24 * (times if times > 1 else 1 / times)
+        wide = 18 * (times if times > 1 else 1 / times)
         hue = c[FAMILY[family]][0]
-        if times > 1:
+        if 0.965 < times < 1.03:  # runs differ by as much
+            s.text(middle + 8, ry + 15, "even", 12, c["mute"])
+        elif times > 1:
             s.rect(middle, ry + 2, wide, 17, hue, rx=2)
             s.text(middle + wide + 6, ry + 15, f"{times:.1f} x", 12, None, True)
         else:
@@ -214,7 +220,7 @@ FIGURES = {
     ),
     "ahead-spent": (
         panel_spent,
-        "Where the time of a step goes, and how one call compares with a V100",
+        "Where the time of a step goes, and one call beside TT-NN's",
         (),
     ),
     "ahead-calls": (
