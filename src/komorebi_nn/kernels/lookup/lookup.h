@@ -12,6 +12,7 @@ namespace nn {
         kRowsByTile,  // whole rows: a source tile, read once, gives all asked of it
         kPickAcross,  // elements along the last dim, out of a tile row of the source
         kPickDown,    // elements along the dim before it, out of a tile column
+        kPickDeep,    // elements along a dim further out, each out of a tile of its own
         kRowsOfRows   // whole rows of a source that lies in rows, read one by one
     };
 
@@ -20,12 +21,15 @@ namespace nn {
         // the source's first page, its pages a tile row and a matrix of the output; of
         // one in rows its first element, its elements a row and a matrix
         uint32_t from_first, from_wide, from_matrix;
-        uint32_t to_wide, to_matrix;                    // the output's pages
+        uint32_t to_wide, to_matrix;     // the output's pages
+        uint32_t index_deep, index_mid;  // kPickDeep: a step of the dim, and of the
+                                         // matrices between it and the rows
         uint32_t index_first, index_row, index_matrix;  // the index's elements
         uint32_t length;                                // of the dim looked up
         uint32_t high, wide;                            // of a matrix of the output
         uint32_t
             lines;  // of a matrix: tile rows (kPickAcross) or columns, or their halves
+        uint32_t pages;   // of a line
         uint32_t chunks;  // units of a line
         uint32_t chunk;   // pages of a unit, the last of a line may have fewer
         uint32_t units;
@@ -54,7 +58,8 @@ namespace nn {
         uint32_t data;         // its pages in L1
         uint32_t outside;      // an index outside the dim, if `is_outside`
         uint32_t is_outside;
-        uint32_t pad[3];
+        uint32_t more_page;  // kPickDeep: a page's step of the first index's place
+        uint32_t pad[2];
     };
 
     static_assert(sizeof(LookupUnit) == 64);

@@ -10,16 +10,6 @@
 
 namespace nn::plan {
 
-    // Whether the elements of a view are its storage's tiles, all of them in order.
-    inline bool whole_tiles(const View& view) {
-        const size_t rank = view.sizes.size();
-        return (
-            view.store.tiles && rank >= 2 && in_order(view) &&
-            view.sizes[rank - 1] == view.store.width() &&
-            view.sizes[rank - 2] == view.store.height()
-        );
-    }
-
     // Whether `scan_tiles` is the way for it, and then its command. A long line keeps
     // one core busy, where `plan_scan` deals it over all.
     inline bool plan_scan_tiles(

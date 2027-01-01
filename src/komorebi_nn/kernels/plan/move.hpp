@@ -953,6 +953,12 @@ namespace nn::plan {
         }
     }
 
+    // Seconds of a move that lays a storage anew, by what such moves took.
+    inline double laying(const Store& store, const Card& card) {
+        const double elements = double(side_of(store).pages) * kPageItems;
+        return 1e-5 + elements * (1 << item_shift(store.type)) * 6e-11 / card.banks;
+    }
+
     // to[.., i, ..] = from[.., index[.., i, ..], ..] along `dim`; the index has the
     // output's rank, its other sizes the output's or 1.
     inline void plan_gather(

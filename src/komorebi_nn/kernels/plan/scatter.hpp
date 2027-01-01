@@ -12,18 +12,6 @@
 
 namespace nn::plan {
 
-    // The first element of a view that is dense rows in order; -1: it is not.
-    inline int64_t dense_from(const View& view) {
-        int64_t step = 1;
-        for (size_t i = view.sizes.size(); i-- > 0;) {
-            if (view.sizes[i] != 1 && view.strides[i] != step) {
-                return -1;
-            }
-            step *= view.sizes[i];
-        }
-        return view.store.tiles ? -1 : view.offset;
-    }
-
     // The view with dimension `dim` after the others.
     inline View last_of(View view, size_t dim) {
         for (size_t i = dim; i + 1 < view.sizes.size(); ++i) {
@@ -100,7 +88,7 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
-        const bool element = call.place == kAtElement || call.place == kAtColumn;
+        const bool element = is_element(call.place);
         const uint32_t item = item_shift(call.type);
         const uint32_t longest = std::min<uint32_t>(call.run, call.piece);
         call.parts = element ? call.run : (call.run + call.piece - 1) / call.piece;
@@ -293,7 +281,8 @@ namespace nn::plan {
         image.place = call.place;
         image.shared = call.shared;
         image.constant = call.constant;
-        const bool element = call.place == kAtElement || call.place == kAtColumn;
+        image.steps = call.steps;
+        const bool element = is_element(call.place);
         // a list holds whole rows of the source: a longer one goes to the owners
         const uint32_t row_bytes = (
             ((call.run << item_shift(call.type)) + 127) / 64 * 64
@@ -326,8 +315,25 @@ namespace nn::plan {
         return true;
     }
 
-    // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`; the index has
-    // the target's rank, its other sizes the target's or 1.
+    // Seconds an update takes less: of whole rows than of an element of its own; and of
+    // an owner's elements, where they come along the last dim: sums, and others.
+    constexpr double kRowsGain = 7e-10, kSumsGain = 3.5e-8, kPutsGain = 1.2e-8;
+
+    // Whether each core adds into its own image of the target, where the updates are
+    // many to a page of it: nothing crosses between cores but the images' sums.
+    inline bool by_images(
+        ScatterOp op, const Store& target, int64_t pages, double elements
+    ) {
+        constexpr int64_t kFewPages = 8;  // an image's sum costs by its pages
+        return (
+            op == kSum && (target.type == kBf16 || target.type == kFp32) &&
+            pages <= kImagePages &&
+            elements >= (pages <= kFewPages ? 1.0 : 4.0) * target.count()
+        );
+    }
+
+    // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`. The index's
+    // other sizes are the target's or 1; stride 0 over a dim is one for all of it.
     inline void plan_scatter(
         ScatterOp op,
         const Store& target,
@@ -338,64 +344,76 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         const size_t rank = target.shape.size();
+        View by = index;
+        for (size_t i = 0; i < rank; ++i) {
+            by.strides[i] = index.sizes[i] == 1 ? 0 : index.strides[i];
+            by.sizes[i] = i != dim && by.strides[i] == 0 ? 1 : index.sizes[i];
+        }
         int64_t before = 1, after = 1, broad_before = 1, broad_after = 1;
         for (size_t i = 0; i < rank; ++i) {
             if (i != dim) {
                 (i < dim ? before : after) *= target.shape[i];
-                (i < dim ? broad_before : broad_after) *= index.sizes[i];
+                (i < dim ? broad_before : broad_after) *= by.sizes[i];
             }
         }
-        const int64_t size = target.shape[dim], per = index.sizes[dim];
+        const int64_t size = target.shape[dim], per = by.sizes[dim];
         if (before * after * size == 0 || per == 0) {
             return;
         }
-        View by = index;
-        for (size_t i = 0; i < rank; ++i) {
-            by.strides[i] = index.sizes[i] == 1 ? 0 : index.strides[i];
+        const Side side = side_of(target);
+        if (int64_t(side.pages) * kPageItems > UINT32_MAX) {
+            throw std::invalid_argument("scatter: a target of over 2^32 elements");
         }
         const bool rows = after > 1 && broad_after == 1;  // whole rows by one index
-        const bool within = target.tiles && !rows;
-        // in tiles: columns of the last dim, or rows of the one before it
-        const bool lies = (
-            rows || after == 1
-                ? !target.tiles || (rows ? dim + 2 == rank : dim + 1 == rank)
-                : false
-        );
-        if (!lies) {
-            // `dim` last where each element has an index of its own
-            std::vector<size_t> order;
-            for (size_t i = 0; i < rank; ++i) {
-                if (rows || after == 1 || i != dim) {
-                    order.push_back(i);
-                }
-            }
-            if (order.size() < rank) {
-                order.push_back(dim);
-            }
-            const auto turned = [&](const View& view) {
-                View out = view;
-                for (size_t i = 0; i < rank; ++i) {
-                    out.sizes[i] = view.sizes[order[i]];
-                    out.strides[i] = view.strides[order[i]];
-                }
-                return out;
-            };
-            const View all = turned(View::whole(target));
-            Store made{0, target.type, false, all.sizes};
+        // where the target turned, there and back, costs less than its updates gain
+        const double updates = double(before) * per * (rows ? 1 : after);
+        const double turning = 2 * laying(target, card);
+        const auto turned = [&](const auto& turn, size_t along, bool tiles) {
+            const View all = turn(View::whole(target));
+            Store made{0, target.type, tiles, all.sizes};
             made.address = scratch_of(made, card);
             const View whole = View::whole(made);
-            const size_t along = (
-                std::find(order.begin(), order.end(), dim) - order.begin()
-            );
             plan_move(all.sizes, all, whole, card, commands);
-            plan_scatter(op, made, along, turned(by), turned(source), card, commands);
+            plan_scatter(op, made, along, turn(by), turn(source), card, commands);
             plan_move(all.sizes, whole, all, card, commands);
+        };
+        // one index for all rows of a matrix: whole rows by one index
+        if (
+            target.tiles && rank >= 2 && dim + 1 == rank && by.sizes[dim - 1] == 1 &&
+            target.shape[dim - 1] >= 16 && updates * kRowsGain > turning
+        ) {
+            turned(across, dim - 1, true);
+            return;
+        }
+        // updates as dense as the target: along the last dim a block's lie in few
+        // pages, fewest in rows, and a turn of a dim further out is two moves
+        const double owners = std::min<int64_t>(card.cores, side.pages);
+        const bool sums = (
+            op == ScatterOp::kSum || op == ScatterOp::kLargest ||
+            op == ScatterOp::kSmallest
+        );
+        if (
+            target.tiles && !rows && after > 1 && size <= 2 * per &&
+            !by_images(op, target, side.pages, updates) &&
+            updates / owners * (sums ? kSumsGain : kPutsGain) >
+                (dim + 2 == rank ? 1 : 2) * turning
+        ) {
+            turned(
+                [&](const View& view) {
+                    return last_of(view, dim);
+                },
+                rank - 1,
+                size <= (dim + 2 == rank ? 32 : 64)
+            );
             return;
         }
         Scatter call{};
         call.shared = broad_before == 1;
-        for (size_t i = 0; i < dim && !call.shared; ++i) {
-            by.sizes[i] = target.shape[i];  // an index a line, where some share one too
+        for (size_t i = 0; i < rank; ++i) {
+            // an index a line, or an element, where some share one too
+            if (i != dim && (i < dim ? !call.shared : !rows)) {
+                by.sizes[i] = target.shape[i];
+            }
         }
         call.constant = !rows;
         for (size_t i = 0; i < rank; ++i) {
@@ -408,28 +426,58 @@ namespace nn::plan {
             from.sizes.assign(rank, 1);
         }
         std::tie(call.index, call.index_first) = in_rows(by, card, commands);
-        std::tie(call.source, call.source_first) = in_rows(from, card, commands);
-        const Side side = side_of(target);
+        // whole matrices of tiles by one index are runs of pages, as they are stored
+        const bool pages = target.tiles && rows && dim + 2 < rank;
+        if (pages) {
+            if (!whole_tiles(from)) {
+                Store tiles{0, target.type, true, from.sizes};
+                tiles.address = scratch_of(tiles, card);
+                plan_move(from.sizes, from, View::whole(tiles), card, commands);
+                from = View::whole(tiles);
+            }
+            call.source = from.store.address;
+        } else {
+            std::tie(call.source, call.source_first) = in_rows(from, card, commands);
+        }
         call.target = target.address;
         call.type = target.type;
         call.op = op;
-        call.place = (
-            target.tiles ? (within ? kAtColumn : kAtRow) : rows   ? kAtRun : kAtElement
-        );
         call.lines = before;
         call.per = per;
         call.size = size;
         call.run = rows ? after : 1;
         call.wide = side.wide;
         call.height = target.height();
-        // every core's own image of the target, where the updates are many times its
-        // size: nothing crosses between cores but the images' sums
-        const int64_t updates = before * per;
+        if (pages) {
+            call.place = kAtRun;
+            call.run = side.pages / (before * size) * kPageItems;
+        } else if (rows) {
+            call.place = target.tiles ? kAtRow : kAtRun;
+        } else if (dim + 1 == rank || (after == 1 && !target.tiles)) {
+            call.place = target.tiles ? kAtColumn : kAtElement;
+        } else {
+            call.place = kAtPlace;
+            call.per = per * after;
+            call.steps.after = after;
+            call.steps.across = target.width();
+            call.steps.tiles = target.tiles;
+            call.steps.by_rows = target.tiles && dim + 2 == rank;
+            call.steps.line = (
+                target.tiles ? side.pages / before * kPageItems : size * after
+            );
+            call.steps.step = (
+                call.steps.by_rows
+                    ? side.wide * kPageItems
+                    : target.tiles
+                        ? call.steps.line / size
+                        : after
+            );
+        }
+        const double elements = double(before) * call.per * call.run;
         if (
-            op == kSum && (target.type == kBf16 || target.type == kFp32) &&
-            side.pages <= kImagePages && (target.type == kFp32 || !call.constant) &&
-            updates * call.run >= 4 * target.count() &&
-            plan_images(call, side, updates, card, commands)
+            by_images(op, target, side.pages, elements) &&
+            (target.type == kFp32 || !call.constant) &&
+            plan_images(call, side, before * call.per, card, commands)
         ) {
             return;
         }
@@ -442,12 +490,12 @@ namespace nn::plan {
             call.piece = 32 * section_of(side, before * per, card.cores);
         }
         const int64_t units = (
-            before * per *
+            before * call.per *
             (
                 call.place == kAtElement
                     ? call.run
                     : rows
-                        ? (after + call.piece - 1) / call.piece
+                        ? (call.run + call.piece - 1) / call.piece
                         : 1
             )
         );

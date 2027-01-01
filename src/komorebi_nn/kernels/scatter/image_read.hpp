@@ -81,8 +81,10 @@ namespace nn {
                 if (list >= 2 && !take(core_, drained_, word)) {
                     return false;
                 }
-                ImageItem* items = reinterpret_cast<ImageItem*>(
-                    uintptr_t(arena_ + kImageLists + half * kImageItems * 8)
+                ImageItem* items = (
+                    reinterpret_cast<ImageItem*>(
+                        uintptr_t(arena_ + kImageLists + half * kImageItems * 8)
+                    )
                 );
                 const uint32_t stage = (
                     arena_ + kImageLists + 2 * kImageItems * 8 + half * kImageStage
@@ -101,14 +103,14 @@ namespace nn {
                         }
                     } else if (rows) {
                         const uint32_t to = stage + count * row_bytes;
-                        items[count] = {place_of(l, x), read_row(u, to)};
+                        items[count] = {place_of(l, i, x), read_row(u, to)};
                         ++count;
                     } else {
                         uint32_t value = 0;
                         if (!value_of(u, value)) {
                             return false;
                         }
-                        items[count++] = {place_of(l, x), value};
+                        items[count++] = {place_of(l, i, x), value};
                     }
                     if (++i == call_.per) {
                         i = 0;
@@ -156,16 +158,17 @@ namespace nn {
         bool job(uint32_t half, uint32_t kind, uint32_t count, const ImageItem* list) {
             const uint32_t at = arena_ + kImageJobs + half * sizeof(ImageJob);
             *reinterpret_cast<ImageJob*>(uintptr_t(at)) = {
-                kind,
-                count,
-                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(list)),
-                0
+                kind, count, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(list)), 0
             };
             invalidate_l1_cache();
             return give(core_, work_, at);
         }
 
-        uint32_t place_of(uint32_t l, uint32_t x) const {
+        uint32_t place_of(uint32_t l, uint32_t i, uint32_t x) const {
+            if (call_.place == kAtPlace) {
+                const PlaceSteps& steps = call_.steps;
+                return steps.first(l, i, call_.wide, call_.height) + steps.along(x);
+            }
             if (call_.place == kAtElement) {
                 return l * call_.size + x;
             }
@@ -181,8 +184,10 @@ namespace nn {
             const uint32_t page = (
                 (matrix * tile_rows + (row >> 5)) * call_.wide + (x >> 5)
             );
-            return page * kPageItems + ((row & 16) << 5 | (row & 15) << 4) +
-                ((x & 16) << 4) + (x & 15);
+            return (
+                page * kPageItems + ((row & 16) << 5 | (row & 15) << 4) +
+                ((x & 16) << 4) + (x & 15)
+            );
         }
 
         // The reads of update u's row of the source to `to`; where it will lie.
@@ -240,8 +245,10 @@ namespace nn {
             return false;
         }
         invalidate_l1_cache();
-        const ScatterImage& call = *reinterpret_cast<const ScatterImage*>(
-            reinterpret_cast<uintptr_t>(block.words)
+        const ScatterImage& call = (
+            *reinterpret_cast<const ScatterImage*>(
+                reinterpret_cast<uintptr_t>(block.words)
+            )
         );
         ImageReader<Core> reader(
             core, call, arena, work, drained, rank, cores, outside

@@ -42,7 +42,7 @@ def case(rng):
     while torch.tensor(shape).prod() > 200000:
         shape[shape.index(max(shape))] = 3
     dtype = TYPES[number(0, 3)]
-    dim, kind = number(0, rank), number(0, 6)
+    dim, kind = number(0, rank), number(0, 7)
     x, many = drawn(rng, shape, dtype), sizes[number(0, len(sizes))]
     whole = [*shape[:dim], many, *shape[dim + 1 :]]
     told = f"{shape} dim {dim} of {many} {str(dtype)[6:]}"
@@ -62,6 +62,22 @@ def case(rng):
             return x.scatter_reduce(dim, a, s, how, include_self=own)
 
         return f"scatter_reduce {how} {own} {told}", reduce, (x, at, src)
+    if kind == 6:  # a gather or a scatter by an index that is expanded over some dims
+        held = [1 if i != dim and number(0, 2) else n for i, n in enumerate(whole)]
+        at = torch.randint(0, shape[dim], held, generator=rng)
+        told = f"{told}, one index over {[n for n, h in zip(whole, held) if n != h]}"
+        if number(0, 2):
+            return (
+                f"gather {told}",
+                lambda x, a: x.gather(dim, a.expand(whole)),
+                (x, at),
+            )
+        src = drawn(rng, whole, dtype)
+        return (
+            f"scatter_add {told}",
+            lambda x, a, s: x.scatter_add(dim, a.expand(whole), s),
+            (x, at, src),
+        )
     if kind == 5:  # many rows, most of them into a few
         high, wide = sizes[number(3, 10)], (96, 256, 300, 1024, 2100)[number(0, 5)]
         many, few = (70, 1000, 6000)[number(0, 3)], min(high, number(1, 30))
