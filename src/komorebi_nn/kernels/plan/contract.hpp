@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -1655,6 +1656,38 @@ namespace nn::plan {
         return cuts;
     }
 
+    // The cut of one row of tiles by a long weight, which no estimate finds: every core
+    // has asked for its own b before the command begins (owns_b).
+    inline std::optional<CoreCut> cut_of_row(const Product& p, const Card& card) {
+        constexpr double kLong = 1.2e6;  // bytes of b
+        constexpr double kParts = 2.5;
+        constexpr uint32_t kWide = 6;
+        const uint8_t high = card.cores / card.columns < 10 ? 8 : 10;
+        const double channels = p.channels, columns = p.columns;
+        if (
+            p.rows != 1 || p.runs != 1 || p.taps != 1 || p.gather != kNone || p.pairs ||
+            p.totals || p.flipped || p.fidelity == kVector || card.columns < kWide ||
+            card.cores / card.columns < high ||
+            channels * columns * tile_bytes(p.b.type) < kLong
+        ) {
+            return std::nullopt;
+        }
+        // In s parts of the channels a core takes channels / s tiles of a and adds s
+        // parts of its columns' sums: both are least at s ~ sqrt(channels / columns).
+        const double wanted = std::log(kParts * std::sqrt(channels / columns));
+        std::optional<CoreCut> cut;
+        double least = 1e30;
+        for (const uint8_t parts : {uint8_t(1), uint8_t(2), uint8_t(high / 2)}) {
+            const uint8_t down = high / parts;
+            const double off = std::abs(std::log(double(parts)) - wanted);
+            if (kWide * down <= p.columns && parts <= p.channels && off < least) {
+                least = off;
+                cut = CoreCut{kWide, high, kWide, down, 1, parts, 0, 1};
+            }
+        }
+        return cut;
+    }
+
     // The sides of the rectangle that all cells of `p` fill.
     inline uint8_t wide_of(const Product& p) {
         return std::min(p.cells, p.cells_x) * p.cell_x;
@@ -2032,7 +2065,16 @@ namespace nn::plan {
             }
             const Product whole = p;
             const Costs base = p.gather ? Costs::gathering() : Costs{};
-            Estimate time = choose(p, cuts, card, base, copies.get());
+            Estimate time;
+            if (const auto row = cut_of_row(p, card)) {
+                const uint32_t bands = uint32_t(row->rect_x) * row->rect_y;
+                const CoreCuts one = {{{1, bands, row->split_y}, *row}};
+                time = choose(p, one, card, base, nullptr);
+            }
+            if (time.cycles >= 1e30) {  // no rule, or no block of its cut fits
+                p = whole;
+                time = choose(p, cuts, card, base, copies.get());
+            }
             const bool of_a = p.gather == kOfA && p.runs == 1 && !p.a.turned;
             const bool of_b = p.gather == kOfB && p.b.type == kBf16;
             if ((of_a || of_b) && p.a.type == kBf16 && p.fidelity != kVector) {
@@ -2163,6 +2205,7 @@ namespace nn::plan {
         );
         command.cores = ((row + 1) * p.cell_y - 1) * p.grid_x + end;
         command.reads = {p.a.address, p.b.address};
+        command.early = owns_b(p) ? 1 : -1;
         if (p.biased) {
             command.reads.push_back(p.bias.address);
         }

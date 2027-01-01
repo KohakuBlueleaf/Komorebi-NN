@@ -158,6 +158,13 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
             "(lays || before()) && run_all(core, rest..., maker_b, maker_a)",
             "run_all(core, rest..., maker_b, maker_a) && (lays || before())",
         ),
+        # b read and cast to other cores while these are in the commands before
+        (
+            "product.h",
+            """p.rows == 1 && p.runs == 1 && p.channels * p.columns >= 256 &&
+            p.gather == kNone && !p.totals && p.share_x * p.share_y == 1;""",
+            "p.gather == kNone && !p.totals;",
+        ),
         # compute does another core's part than its movers where a product is moved
         ("multiply.hpp", "core = from_place(p, core, place);", ""),
         # the casts of a moved product go to where it would stand unmoved

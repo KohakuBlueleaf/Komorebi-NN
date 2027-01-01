@@ -40,10 +40,17 @@ namespace nn {
     }
 
     // Mover `mover`'s makers, lane 0 of one operand and lane 1 of the other, beside
-    // `rest`. Until before() is true nothing is read, nor is the arena mover B's.
-    template <typename Core, typename Before, typename... Rest>
+    // `rest`. Until before() is true only a core's own b is read, once early() is.
+    template <
+        typename Core,
+        typename Left,
+        typename Early,
+        typename Before,
+        typename... Rest>
     inline bool make_chunks(
         Core& core,
+        Left left,
+        Early early,
         Before before,
         const Product& p,
         const Seat& here,
@@ -70,11 +77,18 @@ namespace nn {
         Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false, ones);
         Maker<Core, Chunks> maker_b(core, b, chunks_b, 1 - lane_a, parts_of(p, false));
         Maker<Core, Chunks> maker_a(core, a, chunks_a, lane_a, parts_of(p, true));
+        if (owns_b(p) && !left()) {
+            if (!early()) {
+                return false;
+            }
+            while (maker_b.step()) {
+            }
+        }
         return (lays || before()) && run_all(core, rest..., maker_b, maker_a);
     }
 
     // Mover A's part: `words` tells compute where the product's words are.
-    template <typename Core, typename Before>
+    template <typename Core, typename Left, typename Early, typename Before>
     __attribute__((noinline)) bool bring_a(
         Core& core,
         const Product& p,
@@ -87,6 +101,8 @@ namespace nn {
         uint32_t ready,
         uint32_t bias,
         uint32_t made,
+        Left left,
+        Early early,
         Before before
     ) {
         NN_PART();
@@ -106,6 +122,8 @@ namespace nn {
         Results<Core> results(core, p, here, arena, made, true);
         return make_chunks(
             core,
+            left,
+            early,
             before,
             p,
             here,
@@ -122,7 +140,7 @@ namespace nn {
     }
 
     // Mover B's part.
-    template <typename Core, typename Before>
+    template <typename Core, typename Left, typename Early, typename Before>
     __attribute__((noinline)) bool bring_b(
         Core& core,
         const Product& p,
@@ -131,6 +149,8 @@ namespace nn {
         uint32_t cells,
         uint32_t ready,
         const Tokens& tokens,
+        Left left,
+        Early early,
         Before before
     ) {
         NN_PART();
@@ -147,6 +167,8 @@ namespace nn {
         Results<Core> results(core, p, here, arena, tokens.made, false);
         return make_chunks(
             core,
+            left,
+            early,
             before,
             p,
             here,

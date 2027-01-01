@@ -207,6 +207,14 @@ namespace nn {
         return row_bands(p) / (uint32_t(p.share_x) * p.share_y);
     }
 
+    // Whether each core of one row of tiles reads its own part of b, as it lies in the
+    // pages: it may do so while the commands before go on (nn::wait_early). A small b
+    // is read sooner than a core has asked whether they do.
+    inline bool owns_b(const Product& p) {
+        return p.rows == 1 && p.runs == 1 && p.channels * p.columns >= 256 &&
+            p.gather == kNone && !p.totals && p.share_x * p.share_y == 1;
+    }
+
     inline uint32_t column_bands(const Product& p) {
         return uint32_t(p.rect_x) * p.rect_y;
     }

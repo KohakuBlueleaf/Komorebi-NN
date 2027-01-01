@@ -78,6 +78,12 @@ class Kernels(
                     bias_a,
                     results_a,
                     [&] {
+                        return nn::has_left(movement, command);
+                    },
+                    [&] {
+                        return nn::wait_early(movement, command);
+                    },
+                    [&] {
                         return nn::wait_before(movement, command);
                     }
                 ) && nn::leave(movement, left_a, left_b);
@@ -158,6 +164,12 @@ class Kernels(
                     get_write_ptr(cells),
                     ready_b,
                     {bias, summed, came, results_b, plus},
+                    [&] {
+                        return nn::has_left(movement, command);
+                    },
+                    [&] {
+                        return nn::wait_early(movement, command);
+                    },
                     [&] {
                         return nn::enter(movement, command);
                     }

@@ -599,6 +599,17 @@ and the result lies dense. Matrices with a b each stay as they are.
   differs from card to card: a plan made with other columns can lay a rectangle the other way round.
 - Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile
   wide all bands would write to the same bank at the same time.
+- **Where a product has one row of tiles, a core's own b is read ahead** (`owns_b`, `Command::early`): both movers ask for
+  it while the commands before go on, as much as its places hold. a is mostly the last result, b a weight that nobody
+  writes. A product that nothing goes before must not do it: its a would wait behind all of b, and it took up to 17 %
+  longer. So each mover looks once first (`nn::has_left`), and then asks for both in turns. For a b of under 256 tiles that
+  look costs more than it saves: 32 x 256 by 256 took 0.8 us longer.
+- **One row of tiles by a weight of over 1.2 MB is cut by a rule** (`cut_of_row`), not by the estimate, which does not
+  know that b is there before the command begins. The cell is 6 x 10 cores, or 6 x 8 on a linked card, and the channels go
+  in 1, 2 or half the cell's rows of parts, whichever is nearest to 2.5 sqrt(channels / columns). The constants are of 98
+  timed products. With a map between every two products, 36 cases of 32 x 512 to 32 x 14,336 take 2.7 % less time than
+  without the rule and the early read: 1,088 to 1,568 and back in bf16 37.4 us, not 44.7. Some lose, 1,888 to 4,384 and
+  back in bfp8 the most: 79.4 us, not 75.2.
 - Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
   An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.

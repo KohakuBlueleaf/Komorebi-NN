@@ -131,8 +131,10 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
                 *reinterpret_cast<const nn::Product*>(uintptr_t(words))
             );
             // Its cores write into one another's memory: all must have left the last
-            // product, and the map after it.
-            const km_command_t command{number ? 6u : 2u, 0, 0, number * 2 + 2};
+            // product, and the map after it. None of them writes its b.
+            const km_command_t command{
+                number ? 6u : 2u, 0, 0, number * 2 + 2, nn::owns_b(p) ? 1u : 0u
+            };
 #if CPU == 3
             ran = nn::alone(movement, kLeftA) &&
                 nn::bring_a(
@@ -148,6 +150,12 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
                     kBiasA,
                     kMadeA,
                     [&] {
+                        return nn::has_left(movement, command);
+                    },
+                    [&] {
+                        return nn::wait_early(movement, command);
+                    },
+                    [&] {
                         return nn::wait_before(movement, command);
                     }
                 );
@@ -160,6 +168,12 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
                 cells,
                 kReadyB,
                 {kBias, kSummed, kCame, kMade, kPlus},
+                [&] {
+                    return nn::has_left(movement, command);
+                },
+                [&] {
+                    return nn::wait_early(movement, command);
+                },
                 [&] {
                     return nn::enter(movement, command);
                 }

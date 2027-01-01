@@ -47,6 +47,15 @@ class Memory(card.Memory):
         self.lib.nn_estimate(out)
         return [cycles / 1350 for cycles in out]
 
+    def cuts(self, commands):
+        """Each product's cell, rectangle of bands and parts of the channels."""
+        made = []
+        for kernel, _, block, _ in commands:
+            if kernel == PRODUCT:
+                self.lib.nn_cut(block, out := (ctypes.c_uint32 * 5)())
+                made.append(tuple(out))
+        return made
+
     def run_on_host(self, commands):
         for kernel, cores, block, _ in commands:
             if kernel != PRODUCT:
@@ -176,8 +185,8 @@ def fidelity(phases):
     return 4 if phases == 1 else phases - 2
 
 
-def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
-    """A matmul of random rank, sizes, views and dtypes."""
+def draw_matmul(memory, rng, most=100, dtype=None, phases=None, sizes=None):
+    """A matmul of random rank, sizes, views and dtypes, or of one matrix of `sizes`."""
     size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))
     m, k, n = size(), size(), size()
     batch = [int(rng.integers(1, 5)) for _ in range(rng.integers(0, 4))]
@@ -185,10 +194,12 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         large = int(rng.integers(100, 2500))
         m, k, n = [(large, k, n), (m, large, n), (m, k, large)][rng.integers(3)]
         batch = batch[:1]
+    if sizes:
+        (m, k, n), batch = sizes, []
     own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]
     left, right = own(), own() if rng.random() < 0.5 else []
     out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
-    summed = rng.random() < 0.2  # over one batch dimension
+    summed = rng.random() < 0.2 and not sizes  # over one batch dimension
     if summed:
         left = right = [int(rng.choice([1, 2, 7, 40, 128]))]
         m, k, n, out_batch = min(m, 300), min(k, 100), min(n, 300), []

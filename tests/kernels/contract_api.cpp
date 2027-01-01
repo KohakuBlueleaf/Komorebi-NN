@@ -354,6 +354,16 @@ void nn_estimate(double* out) {
     std::memcpy(out, cycles, sizeof(cycles));
 }
 
+// A product's cell, its rectangle of bands, and the parts of its channels.
+void nn_cut(const uint8_t* block, uint32_t* out) {
+    nn::Product p;
+    std::memcpy(&p, block, sizeof(p));
+    const uint32_t cut[5] = {
+        p.cell_x, p.cell_y, p.rect_x, p.rect_y, uint32_t(p.split_x) * p.split_y
+    };
+    std::memcpy(out, cut, sizeof(cut));
+}
+
 // Whether command i has its cores alone.
 int nn_exclusive(int i) {
     return commands[i].exclusive;

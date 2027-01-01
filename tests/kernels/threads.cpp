@@ -411,6 +411,7 @@ int main(int, char** given) {
         }
     }
     uint32_t shared = 0, spanned = 0;  // gated products by several shares; over images
+    uint32_t ahead = 0;                // whose b is read before the command begins
     for (int i = 0; i < 48; ++i) {     // x + (a b + bias) gate
         const uint32_t grids[][2] = {{1, 1}, {2, 2}, {6, 3}, {8, 4}, {24, 12}};
         const auto& [cores, columns] = grids[random() % std::size(grids)];
@@ -419,8 +420,11 @@ int main(int, char** given) {
         Products products([](const std::vector<uint32_t>&) {
             return 0;
         });
-        const int64_t images = one_of({1, 2, 5}), m = one_of({1, 32, 64, 300});
-        const int64_t k = one_of({32, 100, 640, 2048}), n = one_of({32, 64, 320, 700});
+        int64_t images = one_of({1, 2, 5}), m = one_of({1, 32, 64, 300});
+        int64_t k = one_of({32, 100, 640, 2048}), n = one_of({32, 64, 320, 700});
+        if (i % 6 == 5) {  // one row of tiles by a long weight
+            images = 1, m = 32, k = 2048, n = std::max<int64_t>(n, 320);
+        }
         const int64_t rows = i % 2 ? images : 1;
         const View a = View::whole(store(kBf16, true, {images, m, k}));
         const View b = View::whole(store(kBf16, true, {k, n}));
@@ -468,9 +472,12 @@ int main(int, char** given) {
         std::puts("right");
         shared += shares > 1;
         spanned += scales_most(p, p.block_m) > 1;
+        ahead += owns_b(p);
     }
-    std::printf("gated: %u by shares, %u over images\n", shared, spanned);
-    if (shared == 0 || spanned == 0) {
+    std::printf(
+        "gated: %u by shares, %u over images, %u with b ahead\n", shared, spanned, ahead
+    );
+    if (shared == 0 || spanned == 0 || ahead == 0) {
         return 1;
     }
     std::printf(

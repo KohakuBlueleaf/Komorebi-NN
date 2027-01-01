@@ -468,8 +468,9 @@ def test_every_mover_waits_for_the_calls_before():
                 elif prepares:
                     alone = source.index("!nn::alone(movement, left_a)")
                     parts = source.index("nn::bring_a(")
+                    early = source.index("return nn::wait_early(movement, command);")
                     waits = source.index("return nn::wait_before(movement, command);")
-                    assert alone < parts < waits < source.index("nn::leave(")
+                    assert alone < parts < early < waits < source.index("nn::leave(")
                 elif made.name == "attention":
                     prepares = True
                     assert "return nn::wait_before(movement, command);" in source, on

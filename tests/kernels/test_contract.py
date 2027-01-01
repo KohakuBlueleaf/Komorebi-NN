@@ -80,5 +80,23 @@ def test_products_on_the_host():
     assert not main(["--cases", "200"])
 
 
+def test_one_row_of_tiles_by_a_long_weight():
+    """Its cut is a rule's (cut_of_row), on all rows of cores that there are."""
+    rng = np.random.default_rng(0)
+    memory, seen = Memory(1024), set()
+    sizes = [(32, 1024, 1024), (7, 2048, 640), (32, 512, 2048), (1, 3000, 400)]
+    for cores, high in ((CORES, 10), (CORES - 3, 8)):
+        memory.cores = cores
+        for size in sizes * 4:
+            case = draw_matmul(memory, rng, dtype="bf16", sizes=size)
+            memory.run_on_host(case.commands)
+            assert errors(case)[0] <= 2.0**-20, case.said
+            memory.next = 0
+            for wide, tall, across, down, parts in memory.cuts(case.commands):
+                if (wide, tall, across, down * parts) == (6, high, 6, high):
+                    seen.add((high, parts))
+    assert seen == {(10, 2), (10, 5), (10, 1), (8, 2), (8, 4), (8, 1)}, seen
+
+
 if __name__ == "__main__":
     sys.exit(main())
