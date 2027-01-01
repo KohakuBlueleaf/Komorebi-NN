@@ -375,16 +375,16 @@ namespace knn {
             bool learns = false
         );
         // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
-        // output's spatial sizes. places: whether the second is asked for; else null.
+        // output's spatial sizes. Null where the device does not.
         std::pair<Input, Input> max_pool(
             const Input& x,
             const Dims& kernel,
             const Window& window,
-            const Dims& spatial,
-            bool places = true
+            const Dims& spatial
         );
-        // The image that `how` makes of x [N, C, ..]; null where the device does not.
-        Input weigh(const Input& x, const Weighing& how);
+        // The image that `how` makes of x [N, C, ..], and the places, i32, where it is
+        // located; null where the device does not.
+        Input weigh(const Input& x, const Weighing& how, Input* places = nullptr);
 
         // ---- move ----
 

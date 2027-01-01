@@ -1,8 +1,8 @@
-"""Normalisations by how their input lies in memory, with their gradients, against
-float64 on the CPU: images from a convolution, from the host, turned, cut, of 3 and of 5
-dims; rows in order, with two dims exchanged, cut, of matrices a few rows high, heads.
-The gradient lies as the input, or in order. Ends with 1 when something is off. Without
-a card: KOMOREBI_NN_DEVICE=host."""
+"""Normalisations and pools by how their input lies in memory, with their gradients,
+against float64 on the CPU: images from a convolution, from the host, turned, cut, of
+3 and of 5 dims; rows in order, with two dims exchanged, cut, of matrices a few rows
+high, heads. The gradient lies as the input, or in order. Ends with 1 when something
+is off. Without a card: KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import itertools
@@ -21,6 +21,8 @@ IMAGES = (
     (2, 16, 28, 28),
     (5, 32, 7, 7),
 )
+# larger and odd ones, for the pools
+POOLED = ((2, 3, 225, 224), (1, 64, 95, 224), (1, 4, 511, 96))
 
 # whether x's gradient is asked for, and whether y's lies as x does
 ASKED = (True, True), (True, False), (False, False)
@@ -113,6 +115,13 @@ def square(w, b):
     return apart + 4 * torch.diag(torch.ones_like(w)) + torch.diag(w)
 
 
+def pooled(kind, x, w, b):
+    """A pool that keeps the sizes, scaled by channels."""
+    dims = x.dim() - 2
+    y = getattr(F, f"{kind}_pool{dims}d")(x, 3, 1, 1)
+    return y * w.view(-1, *[1] * dims) + b.view(-1, *[1] * dims)
+
+
 OF_ROWS = {
     "layer": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:], w, b),
     "layer, bare": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:]) + 0 * w * b,
@@ -128,6 +137,10 @@ OF_IMAGES = {
     "instance, kept": lambda x, w, b, kept: F.instance_norm(x, *kept, w, b),
     "layer, all but the first": lambda x, w, b, kept: spread(x, w, b, x.dim() - 1),
     "layer, the last two": lambda x, w, b, kept: spread(x, w, b, 2),
+}
+POOLS = {
+    "largest of 3": lambda x, w, b, kept: pooled("max", x, w, b),
+    "average of 3": lambda x, w, b, kept: pooled("avg", x, w, b),
 }
 
 
@@ -167,7 +180,7 @@ def look(call, x, channels, of_x, beside):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cards", type=int, default=1)
-    parser.add_argument("--only", choices=("images", "rows"))
+    parser.add_argument("--only", choices=("images", "rows", "pools"))
     parser.add_argument(
         "--part",
         default="1/1",
@@ -181,6 +194,7 @@ def main():
     torch.manual_seed(5)
     parts = {
         "images": (IMAGES, layouts, OF_IMAGES, 1),
+        "pools": (IMAGES + POOLED, layouts, POOLS, 1),
         "rows": (ROWS, rows, OF_ROWS, -1),
     }
     cases = off = 0

@@ -3674,12 +3674,12 @@ namespace knn {
     }
 
     std::pair<Input, Input> Bridge::max_pool(
-        const Input& x,
-        const Dims& kernel,
-        const Window& window,
-        const Dims& spatial,
-        bool places
+        const Input& x, const Dims& kernel, const Window& window, const Dims& spatial
     ) {
+        const Dims all = x.shape(), in(all.begin() + 2, all.end());
+        if (!device_->pools(x.dtype(), in, kernel, window, spatial)) {
+            return {};
+        }
         Dims shape{x.shape()[0], x.shape()[1]};
         for (int64_t n : spatial) {
             shape.push_back(n);
@@ -3701,12 +3701,12 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        const Operand indices = places ? new_image(DType::i32, shape, at) : Operand{};
+        const Operand indices = new_image(DType::i32, shape, at);
         device_->max_pool(from, kernel, window, out, indices);
-        return {image_of(out), places ? image_of(indices) : Input{}};
+        return {image_of(out), image_of(indices)};
     }
 
-    Input Bridge::weigh(const Input& x, const Weighing& how) {
+    Input Bridge::weigh(const Input& x, const Weighing& how, Input* places) {
         if (!device_->weighs(x.dtype(), how)) {
             return {};
         }
@@ -3723,7 +3723,11 @@ namespace knn {
             shape.push_back(axis.out / axis.out_planes);
             taps *= axis.taps;
         }
+        require(how.located() == (places != nullptr), "weigh: places go with how");
         if (shape.count() == 0) {
+            if (places != nullptr) {
+                *places = fresh(DType::i32, shape, kSame);
+            }
             return fresh(x.dtype(), shape, kSame);
         }
         const Placement n = Placement::split(0), c = Placement::split(1);
@@ -3742,7 +3746,12 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::weigh, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        device_->weigh(from, how, out);
+        const Operand at_places = places != nullptr ? new_image(DType::i32, shape, at)
+                                                    : Operand{};
+        device_->weigh(from, how, out, at_places);
+        if (places != nullptr) {
+            *places = image_of(at_places);
+        }
         return image_of(out);
     }
 

@@ -147,8 +147,8 @@ namespace knn {
     };
 
     // What a resizing or an average takes of an image, one Axis a spatial dim, whose
-    // weights are multiplied; without weights it is the elements as they are, a tap
-    // each. `id`: another for another.
+    // weights are multiplied; without weights the largest of them, so with a tap each
+    // the elements as they are. `id`: another for another.
     struct Weighing {
         struct Axis {
             int64_t in = 0, out = 0, taps = 0;
@@ -162,6 +162,14 @@ namespace knn {
         int64_t id = 0;
         std::vector<Axis> axes;
         int64_t each = 0;  // 0: a plane's channels lie together
+        // With places asked for, of one dim: where each window begins, outside too, and
+        // how far its taps are apart.
+        std::vector<int64_t> first{};
+        int64_t step = 1;
+
+        bool located() const {
+            return !first.empty();
+        }
 
         int64_t planes(bool out) const {
             int64_t all = 1;
@@ -539,9 +547,22 @@ namespace knn {
             const Operand& dv,
             const Operand& dscores
         ) = 0;
+
+        // Whether max_pool() takes images of `dtype` of these sizes, all of the spatial
+        // dims; else the face composes it.
+        virtual bool pools(
+            DType,
+            const Dims& /*in*/,
+            const Dims& /*kernel*/,
+            const Window&,
+            const Dims& /*out*/
+        ) {
+            return true;
+        }
+
         // The largest element under each window of x [N, C, ..]; padding never wins.
         // indices: i32, its row-major position in x's spatial dims (the first of
-        // equals); null: nobody asks for them.
+        // equals, the last NaN).
         virtual void max_pool(
             const Operand& x,
             const Dims& kernel,
@@ -556,8 +577,11 @@ namespace knn {
         }
 
         // out [N, C, ..] of x, of one dtype: each pixel the sum of those that `how`
-        // takes, times their weights. Images as max_pool's.
-        virtual void weigh(const Operand&, const Weighing&, const Operand&) {
+        // takes, times their weights, or without weights the largest of them. Images as
+        // max_pool's; places, i32, where `how` is located.
+        virtual void weigh(
+            const Operand&, const Weighing&, const Operand&, const Operand& /*places*/
+        ) {
             throw Error("this device weighs no images");
         }
 

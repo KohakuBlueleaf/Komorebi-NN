@@ -192,7 +192,10 @@ namespace knn::host {
     }
 
     void HostDevice::weigh(
-        const Operand& x_in, const Weighing& how, const Operand& out
+        const Operand& x_in,
+        const Weighing& how,
+        const Operand& out,
+        const Operand& places
     ) {
         count("weigh");
         // Missing dims are one place that takes itself.
@@ -204,10 +207,14 @@ namespace knn::host {
         const auto& [a, b, c] = axes;
         const int64_t planes = how.planes(false), made = how.planes(true);
         const bool moved = how.axes[0].weight.empty();
+        const bool largest = (
+            moved && (how.located() || a->taps * b->taps * c->taps > 1)
+        );
         for (int card = 0; card < cards_; ++card) {
             const std::vector<double> x = read(x_in, card);
             const Dims shape = out.local(card);
-            std::vector<double> y(shape.count(), 0);
+            std::vector<double> y(shape.count(), largest ? -INFINITY : 0);
+            std::vector<double> found(places.base ? y.size() : 0, -1);
             const int64_t channels = shape[1] / made;
             const int64_t each = how.each ? how.each : channels;
             const auto size = [&](int d, bool result) {
@@ -256,13 +263,24 @@ namespace knn::host {
                         for (int64_t ch = 0; ch < channels; ++ch) {
                             const double v = x[at(n, ch, from, false)];
                             double& sum = y[at(n, ch, to, true)];
-                            // moved as it is, a -0 too
-                            sum = moved ? v : sum + w * v;
+                            if (largest) {
+                                const bool wins = std::isnan(v) || v > sum;
+                                sum = wins ? v : sum;
+                                if (!found.empty()) {
+                                    double& place = found[at(n, ch, to, true)];
+                                    place = wins || place < 0 ? double(from[2]) : place;
+                                }
+                            } else {  // moved as it is, a -0 too
+                                sum = moved ? v : sum + w * v;
+                            }
                         }
                     }
                 }
             }
             store(out, card, y);
+            if (places.base) {
+                store(places, card, found);
+            }
         }
     }
 
@@ -562,9 +580,7 @@ namespace knn::host {
                 }
             });
             store(out, c, y);
-            if (indices.base) {
-                store(indices, c, places);
-            }
+            store(indices, c, places);
         }
     }
 

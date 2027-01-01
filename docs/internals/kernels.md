@@ -1967,10 +1967,37 @@ L1 how many it has sent, for a row's place is free when both have written. In a 
 leaves them all to B, since the tokens would cost more. Pack's tokens for A are the product's, `results_a`,
 which the command leaves at its first place.
 
-A resizing, its gradient or an average is a list of taps and weights a dimension (`Weighing` of the bridge), made once
-for its sizes; without weights the pixels are moved as they are. What `holds()` finds too large for a core's L1 and fp32
-go the older ways: a product with a matrix a dimension, a gather, a convolution with ones, and the kernel below, which
-also takes the largest of images of fewer than 16 channels in dense rows.
+A resizing, its gradient, an average or a maximum is a list of taps a dimension (`Weighing` of the bridge), made once for
+its sizes; without weights the largest is kept, and of one tap the pixel is moved as it is.
+
+**All dims at once, or one after the other** (`face/pooling.cpp`). A table of an image has a row for each 32 pixels of the
+result, and an image of 4 channels fills an eighth of its tiles. But a plane [H, W] as it lies in tiles is an image of H
+pixels with W channels. So a pool over H is this kernel's case of one dimension, on whole tiles where they lie, with a row
+for each tile row of the result: 22 for 1,408 to 704. Then the plane is turned, and W goes the same way. What is taken
+at once: 16 channels and more, taps whose product is at most three times their sum (3 x 3, 2 x 2, 4 x 4), and a table of
+few rows that differ (`kMostRows`, `kMostRead`). A dimension that is no side of the tiles, a depth, is picked in whole tiles.
+
+- Rows of a table are numbered by what they take, counted from the first place of the image they take
+  (`WindowMaker::part_of`), so a pattern is made once however large the image is.
+- **Long windows.** A maximum of k taps that overlap is two levels: of m places side by side, then of those m apart. `cut_of`
+  counts the taps and picks m. More than 255 taps are levels too. A window as large as the dimension is a reduction.
+- **Places, one dimension at a time.** The kernel tells the place in its own dimension. The place in the dims behind it is
+  that of the row it names: each of the window's rows is picked and the one whose number it is stays (`followed`), which
+  for 2 x 4 x 704 x 704 takes less than a gather of as many; where little is left it is one gather.
+- **fp32** has no such kernel. Up to four taps are rows picked, and a map of them; more are products with the weights, for
+  a part of the result at a time with what that part takes. Few taps of an image with whole tiles of channels go at once:
+  a maximum by the kernel below, an average as a convolution with ones. That is for whole tiles alone: a depthwise product
+  of 4 x 112 x 224 x 224 took 99.6 ms, of 128 channels 2.6.
+
+us in a row on one card, before and after:
+
+| | bf16 | fp32 |
+| --- | --- | --- |
+| max_pool2d, 3 x 3 at stride 2, 2 x 4 x 1408 x 1408 | 2,601 -> 418 | 7,153 -> 2,145 |
+| the same, with places | 3,229 -> 2,031 | 7,153 -> 3,797 |
+| avg_pool2d, 3 x 3 at stride 2, 2 x 4 x 1408 x 1408 | 2,145 -> 376 | 75,209 -> 2,076 |
+| bilinear by 0.6, 1 x 64 x 2047 x 2047 | 531,161 -> 5,993 | 595,997 -> 28,993 |
+| adaptive_max_pool2d to 1 x 1, 2 x 64 x 224 x 224 | 30,026 -> 235 | 18,867 -> 297 |
 
 **An image of several.** A transposed convolution at stride s, and the gradient of a convolution's input, is a
 convolution at stride 1 to s x s images side by side in the channels, and these shuffled into one: pixel (y, x) of the
@@ -2011,9 +2038,10 @@ floats, so that the first of equal values gives the place, and a NaN, the last o
 torch. A piece whose rows do not fit L1 is folded in several tasks, a row too wide in parts.
 
 The gradient is a scatter of the result's gradient to the places. The result's pages bound the
-cores at work: a pooling over whole images gives few, and is slow for its size.
-`tests/queue/pools_in_torch.py` compares values, places and gradients with the CPU's, trains a
-small network on both and prints what a pooling costs.
+cores at work, so it takes few taps of a window or windows side by side, whose lines one core holds.
+It is fp32's and the integers' alone.
+`tests/queue/pools_in_torch.py` compares values, places and gradients with the CPU's, those of averages and
+resizings too, trains a small network on both and prints what a pooling costs.
 
 ## Softmax and the normalisations
 

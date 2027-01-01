@@ -369,7 +369,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
 | `python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
 | `python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
-| `python tests/queue/pools_in_torch.py --cards 2` | max pooling and its gradient against the CPU, a small network trained on both, and what one costs |
+| `python tests/queue/pools_in_torch.py --cards 2` | pools, resizings and their gradients against the CPU, a small network trained on both, and what one costs |
 | `python tests/queue/groups_in_torch.py --cards 2 --part 1/4` | convolutions of groups, average pools and their gradients on images split over the cards, one image by its channels, against the CPU |
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
 | `python tests/queue/block_floats_in_torch.py --cards 2` | bfp8 and bfp4: the conversion and the way back bit for bit, every form of product by such a weight against float64, every other use of one; `--large` a transformer's sizes, `--part costs` what the conversion costs |
@@ -379,7 +379,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/turns_in_torch.py --cards 2` | maps, moves and reductions on 1 to 60 cores in turns over the grid, between products, attention, norms and maps on all cores, with kept calls off and on: at each place the same bits, and the CPU's values |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
-| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/4` to `4/4` take under a minute each |
+| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, two pools, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` `--only rows --part 1/4` to `4/4` and `--only pools` take under a minute each |
 | `python tests/queue/chains_in_torch.py --cards 2` | random programs of a few operators on tensors with many sides of 1, complex ones too, each result used by the next, with kept calls off and on, against the CPU |
 | `python tests/face/optimizer_steps.py --cards 2` | ten steps of every fused optimizer with something changed between two (a rate, a weight laid anew, tied weights, a group added, states that share memory, a skipped step and more, alone and mixed), with kept calls off and on, against the CPU |
 | `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
@@ -405,7 +405,7 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
 | products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
 | products by a block float, whole and split | `block_floats_in_torch.py` |
-| average pooling, resizing | `split_in_torch.py` alone |
+| average pooling, resizing | `split_in_torch.py`, `pools_in_torch.py` |
 | attention | `attention_in_torch.py` |
 | max pooling | `pools_in_torch.py` |
 | scatters and index writes, the cross entropy | `scatters_in_torch.py` |
