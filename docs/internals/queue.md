@@ -168,9 +168,11 @@ Scratch a planner asks for is a storage, freed with the call and used again only
   the key has all else of the draw. So are a map's changing numbers (`Program::changing`), an
   optimizer's rate and corrections: two fp32 go as the seed of a draw. The planner chooses nothing
   by their values.
-- A plan is kept at a call's second time: many come once. The hashes of those seen once lie in rows
-  of four (`bridge/seen_once.hpp`); with one place for each, two calls of a step that fell on one drove
-  each other out at every step.
+- A plan is kept at a call's second time: many come once.
+- All that is kept of calls lies in tables of one kind (`kernels/plan/recent.hpp`): the plans, the kept calls below, the
+  hashes of those seen once, the products and the windows with their tables in the card's memory. Each has two
+  generations. What is new or asked for goes into the young one; when that is full the old one is dropped and the young
+  one is the old. So what a loop uses stays, and no table is ever emptied whole. What fills a generation is its bytes.
 - Two operands that share a storage at different places may overlap, and no word of the key would
   say so: such a call is planned every time, and so is one whose plan could not be kept.
 - A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a
@@ -206,8 +208,10 @@ without it (`face/kept.hpp`):
   every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
 - An operator that torch gives in two calls, a new tensor and then `out=` into it, is registered as one too
   (`face/whole.cpp`): its kept call makes the result itself.
-- A call's list of tensors may be of any length. What is kept is bounded by the number of calls (4,096) and by the
-  words of their keys (4 million): one more, and all are dropped and kept anew as they come.
+- A call's list of tensors may be of any length. What is kept is bounded by its bytes: a generation of calls holds 128 MB
+  of the host's memory and 768 MB of tables on a card, one of plans 32 MB. A language model trained on texts of 512
+  lengths in turn takes some 90 and 20 MB of the host's and 400 MB of the card's. A card without room for a tensor gets
+  all tables back first (`Bridge::drop_plans`).
 - A copy kept beside a weight, laid as a convolution takes it, is made anew after each step. How it is made is kept as
   well, by how the weight lies (`Device::made_of`).
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.

@@ -89,6 +89,9 @@ namespace knn {
             return *device_;
         }
 
+        // Drops the calls that are kept whole, which the bridge does not know of.
+        bool (*forget_calls)() = nullptr;
+
         int cards() const {
             return cards_;
         }
@@ -642,7 +645,10 @@ namespace knn {
         static void hold_back(Storage& storage);
         // Drops a lookups' copy, else the one used longest ago; false: there is none.
         bool drop_a_copy();
-        // `call`, again after each copy dropped for as long as a card has no room.
+        // Drops what is kept of calls that holds a card's memory; false: nothing is.
+        bool drop_plans();
+        // `call`, again after each copy dropped for as long as a card has no room, and
+        // after the plans'.
         template <class Fn>
         auto with_room(Fn&& call);
         // The view of a tensor that a call writes, and the tensor that holds it:

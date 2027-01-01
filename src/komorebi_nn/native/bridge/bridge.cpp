@@ -563,13 +563,22 @@ namespace knn {
         return true;
     }
 
+    bool Bridge::drop_plans() {
+        const bool lists = forget_calls && forget_calls();
+        return device_->forget_plans() || lists;
+    }
+
     template <class Fn>
     auto Bridge::with_room(Fn&& call) {
+        bool planned_anew = false;  // the call itself keeps a plan: dropped once
         for (;;) {
             try {
                 return call();
             } catch (const OutOfMemory&) {
-                if (!drop_a_copy()) {
+                if (
+                    !drop_a_copy() &&
+                    (std::exchange(planned_anew, true) || !drop_plans())
+                ) {
                     throw;
                 }
             }

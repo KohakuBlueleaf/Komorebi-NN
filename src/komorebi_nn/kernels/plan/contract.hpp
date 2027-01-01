@@ -18,6 +18,7 @@
 #include "../contract/ends.h"
 #include "../contract/product.h"
 #include "move.hpp"
+#include "recent.hpp"
 #include "source.hpp"
 
 namespace nn::plan {
@@ -2010,12 +2011,23 @@ namespace nn::plan {
         explicit Products(Keep keep) : keep_(std::move(keep)) {
         }
 
-        size_t count() const {
-            return made_.size();
+        // Drops all; false: there was nothing.
+        bool clear() {
+            return made_.clear();
         }
 
-        void clear() {
-            made_.clear();
+        // The tables of plans dropped since it was asked last, by their addresses: for
+        // the caller to free once no call that it plans names them.
+        std::vector<uint32_t> dropped() {
+            std::vector<uint32_t> tables;
+            for (const auto& generation : made_.dropped()) {
+                for (const auto& [key, held] : generation) {
+                    if (held.value.product.table != 0) {
+                        tables.push_back(held.value.product.table);
+                    }
+                }
+            }
+            return tables;
         }
 
         // The plan of `p`, whose addresses are 0, for `source` where it is not null;
@@ -2050,10 +2062,10 @@ namespace nn::plan {
                     }
                 }
             }
-            const auto found = made_.find(key);
-            if (found != made_.end()) {
-                return found->second;
+            if (const Made* const found = made_.find(key)) {
+                return *found;
             }
+            Weight weight{key.size() + sizeof(Made)};
             std::unique_ptr<Copies> copies;
             if (source) {
                 copies = std::make_unique<Copies>(*source);
@@ -2116,15 +2128,18 @@ namespace nn::plan {
                 );
             }
             if (source) {
-                p.table = keep_(copies->table(p));
+                const std::vector<uint32_t> table = copies->table(p);
+                weight.card = table.size() * sizeof(table[0]);
+                p.table = keep_(table);
             }
-            return made_.emplace(std::move(key), Made{p, time}).first->second;
+            return made_.put(key, Made{p, time}, weight);
         }
 
     private:
         Keep keep_;
         CoreCuts cuts_[2];  // of the grid: for a batch, and for one matrix
-        std::map<std::vector<uint8_t>, Made> made_;
+        static constexpr Weight kEach{32 << 20, 768 << 20};  // of a generation
+        Recent<std::vector<uint8_t>, Made> made_{kEach};
     };
 
     // Finishes the plan of `p`, whose operands, sizes and result are set: a's rows, or

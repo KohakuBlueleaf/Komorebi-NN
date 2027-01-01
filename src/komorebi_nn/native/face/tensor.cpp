@@ -10,6 +10,7 @@
 
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
+#include "face/kept.hpp"
 #include "face/random.hpp"
 
 namespace knn::face {
@@ -378,6 +379,7 @@ namespace knn::face {
             device->cards()
         );
         g_bridge = std::make_shared<Bridge>(std::move(device), split_from);
+        g_bridge->forget_calls = &kept::forget;
         g_open = g_bridge.get();
     }
 

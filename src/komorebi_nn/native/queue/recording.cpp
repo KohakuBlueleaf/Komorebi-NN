@@ -65,6 +65,28 @@ namespace knn {
 
     }  // namespace
 
+    size_t Recording::bytes() const {
+        size_t all = held_by(slots) + held_by(steps) + held_by(inside);
+        for (const Slot& slot : slots) {
+            all += held_by(slot.bytes) + held_by(slot.offset);
+        }
+        for (const Step& step : steps) {
+            all += held_by(step.parts) + held_by(step.after);
+            for (const auto& part : step.parts) {
+                if (part) {
+                    all += (
+                        held_by(part->block) + held_by(part->places) +
+                        held_by(part->given) + held_by(part->early)
+                    );
+                }
+            }
+            for (const auto* const named : {&step.reads, &step.writes}) {
+                all += held_by(*named);
+            }
+        }
+        return all;
+    }
+
     void Recording::lay_out() {
         const std::vector<Life> lives = lives_of(*this);
         const size_t cards = slots.empty() ? 0 : slots[0].bytes.size();

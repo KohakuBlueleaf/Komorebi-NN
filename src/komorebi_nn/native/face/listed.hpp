@@ -83,6 +83,10 @@ namespace knn::face {
             return list_.steps.size();
         }
 
+        // Of the host's memory, and in each bank of the cards what the list holds.
+        size_t bytes() const;
+        size_t table_bytes() const;
+
         std::vector<uint64_t> inside() const {
             return list_.inside;
         }

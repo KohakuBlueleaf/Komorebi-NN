@@ -12,15 +12,15 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "bridge/device.hpp"
 #include "bridge/expr.hpp"
-#include "bridge/seen_once.hpp"
 #include "bridge/tensor.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/plan.hpp"
+#include "kernels/plan/recent.hpp"
 
 namespace knn {
 
@@ -207,11 +207,14 @@ namespace knn {
         void add(std::shared_ptr<KeptPlan> plan, const CallKey& key);
 
     private:
-        static constexpr size_t kMost = 4096;
+        using Plans = nn::plan::Recent<uint64_t, std::shared_ptr<const KeptPlan>>;
+
+        static constexpr size_t kBytes = 32 << 20;  // of a generation
+        static constexpr size_t kSeen = 1 << 17;    // calls
 
         std::mutex lock_;
-        std::unordered_map<uint64_t, std::shared_ptr<const KeptPlan>> plans_;
-        SeenOnce seen_;
+        Plans plans_{{kBytes}};
+        nn::plan::Recent<uint64_t, std::monostate> seen_{{kSeen}};
     };
 
 }  // namespace knn

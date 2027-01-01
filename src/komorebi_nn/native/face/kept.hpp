@@ -153,6 +153,9 @@ namespace knn::face::kept {
     // storage.
     bool is_new(const at::Tensor& t);
     Found find(const Words& words);
+    // Drops the kept calls and with them the tables they hold in a card's memory;
+    // false: there is none.
+    bool forget();
 
     using Outputs = std::span<const at::Tensor* const>;
 

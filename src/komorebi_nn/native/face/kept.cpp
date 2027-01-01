@@ -4,16 +4,16 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
-#include <unordered_map>
+#include <variant>
 
 #include <c10/core/GradMode.h>
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/numerics.hpp"
-#include "bridge/seen_once.hpp"
 #include "face/random.hpp"
 #include "face/recorded.hpp"
+#include "kernels/plan/recent.hpp"
 
 namespace knn::face::kept {
 
@@ -44,15 +44,16 @@ namespace knn::face::kept {
 
         // The calls by their words. One is kept at its second time: many come once.
         struct Store {
-            static constexpr size_t kMost = 4096;
-            // Of all calls: one of a long list has thousands, and its commands weigh
-            // some four times what they do.
-            static constexpr size_t kMostWords = 4 << 20;
+            using Calls = nn::plan::Recent<uint64_t, std::shared_ptr<const Call>>;
+
+            // Of a generation: of the host's, and in each bank of a card the tables
+            // that the lists name.
+            static constexpr nn::plan::Weight kEach{128 << 20, 96 << 20};
+            static constexpr size_t kSeen = 1 << 17;  // calls
 
             std::mutex lock;
-            size_t words = 0;
-            std::unordered_map<uint64_t, std::shared_ptr<const Call>> calls;
-            SeenOnce seen;
+            Calls calls{kEach};
+            nn::plan::Recent<uint64_t, std::monostate> seen{{kSeen}};
             std::atomic<int64_t> given{0}, kept{0}, refused{0}, unchecked{0};
         };
 
@@ -62,19 +63,16 @@ namespace knn::face::kept {
         }
 
         void put_away(std::shared_ptr<Call> call, uint64_t hash) {
-            Store& in = store();
-            std::unordered_map<uint64_t, std::shared_ptr<const Call>> old;
-            const std::lock_guard hold(in.lock);
-            const size_t more = call->words.size();
-            if (
-                in.calls.size() >= Store::kMost || in.words + more > Store::kMostWords
-            ) {
-                old.swap(in.calls);  // freed after the lock is
-                in.words = 0;
+            nn::plan::Weight weight{sizeof(Call) + held_by(call->words)};
+            if (call->list) {
+                weight.host += call->list->bytes();
+                weight.card = call->list->table_bytes();
             }
-            std::shared_ptr<const Call>& place = in.calls[hash];
-            in.words += more - (place != nullptr ? place->words.size() : 0);
-            place = std::move(call);
+            Store& in = store();
+            std::vector<Store::Calls::Generation> dropped;  // freed after the lock is
+            const std::lock_guard hold(in.lock);
+            in.calls.put(hash, std::move(call), weight);
+            dropped = in.calls.dropped();
         }
 
     }  // namespace
@@ -317,16 +315,33 @@ namespace knn::face::kept {
     Found find(const Words& words) {
         const uint64_t hash = words.hash();
         Store& in = store();
+        std::vector<Store::Calls::Generation> dropped;
+        decltype(in.seen.dropped()) forgotten;
         const std::lock_guard hold(in.lock);
-        const auto at = in.calls.find(hash);
-        const auto now = words.words();
-        if (at != in.calls.end()) {
-            const auto& then = at->second->words;
+        const auto* const at = in.calls.find(hash);
+        if (at != nullptr) {
+            dropped = in.calls.dropped();
+            const auto& then = (*at)->words;
+            const auto now = words.words();
             if (std::equal(then.begin(), then.end(), now.begin(), now.end())) {
-                return {at->second->list ? at->second : nullptr, false};
+                return {(*at)->list ? *at : nullptr, false};
             }
         }
-        return {nullptr, in.seen.again(hash) || checks()};
+        const bool seen = in.seen.find(hash) != nullptr;
+        if (!seen) {
+            in.seen.put(hash, {}, {1});
+        }
+        forgotten = in.seen.dropped();
+        return {nullptr, seen || checks()};
+    }
+
+    bool forget() {
+        Store& in = store();
+        std::vector<Store::Calls::Generation> dropped;
+        const std::lock_guard hold(in.lock);
+        const bool any = in.calls.clear();
+        dropped = in.calls.dropped();
+        return any;
     }
 
     bool give(const Call& call, const Words& words, Outputs outputs, bool held) {
