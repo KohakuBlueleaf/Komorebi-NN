@@ -189,7 +189,7 @@ namespace knn {
         Tensor nonzero(const Operand&) override;
         void recode(const Tensor&, const Tensor&) override;
 
-    private:
+    protected:  // the tests' devices have planners of their own
         using Commands = std::vector<nn::plan::Command>;
         // Adds one card's commands of a call to `commands`.
         using Planner = std::function<
@@ -209,6 +209,8 @@ namespace knn {
             const Planner& plan,
             std::span<const Draw> draws = {}
         );
+
+    private:
         // run() by the plan of an earlier call.
         void repeat(
             const char* name,

@@ -273,7 +273,7 @@ namespace knn {
                     now.exclusive == then.exclusive && now.indexed == then.indexed &&
                     now.room == then.room && now.wide == then.wide &&
                     now.high == then.high && now.anywhere == then.anywhere &&
-                    now.block.size() == then.block.size() &&
+                    now.early == then.early && now.block.size() == then.block.size() &&
                     now.reads.size() == then.reads.size() &&
                     now.writes.size() == then.writes.size()
                 );
@@ -289,6 +289,7 @@ namespace knn {
                 part.command.wide = now.wide;
                 part.command.high = now.high;
                 part.command.anywhere = now.anywhere;
+                part.command.early = now.early;
                 part.block.resize(now.block.size() / 4);
                 std::memcpy(part.block.data(), now.block.data(), now.block.size());
                 for (uint32_t w = 0; w < part.block.size(); ++w) {
@@ -315,12 +316,16 @@ namespace knn {
                 const auto name_all = [&](
                     const std::vector<uint32_t>& at,
                     const std::vector<uint32_t>& then_at,
-                    std::vector<uint32_t>& found
+                    std::vector<uint32_t>& found,
+                    int& which
                 ) {
+                    int place = -1;
                     for (size_t r = 0; r < at.size(); ++r) {
+                        const bool wanted = which == static_cast<int>(r);
                         const size_t k = storage_at(at[r], then_at[r]);
                         const auto table = tables[c].find(at[r]);
                         if (at[r] == then_at[r] && table != tables[c].end()) {
+                            place = wanted ? static_cast<int>(found.size()) : place;
                             found.push_back(storages + plan->tables.size());
                             plan->tables.push_back(table->second);
                             continue;
@@ -337,15 +342,20 @@ namespace knn {
                                 )
                             );
                         };
-                        if (std::none_of(found.begin(), found.end(), same)) {
-                            found.push_back(static_cast<uint32_t>(k));
+                        auto held = std::find_if(found.begin(), found.end(), same);
+                        if (held == found.end()) {
+                            held = found.insert(found.end(), static_cast<uint32_t>(k));
                         }
+                        place = wanted ? static_cast<int>(held - found.begin()) : place;
                     }
+                    which = place;
                     return true;
                 };
+                part.early = now.early;  // from its own reads to the step's
+                int none = -1;
                 if (
-                    !name_all(now.reads, then.reads, step.reads) ||
-                    !name_all(now.writes, then.writes, step.writes)
+                    !name_all(now.reads, then.reads, step.reads, part.early) ||
+                    !name_all(now.writes, then.writes, step.writes, none)
                 ) {
                     return nullptr;
                 }

@@ -5,6 +5,7 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
@@ -24,6 +25,7 @@
 #include "queue/queue.cpp"
 #include "queue/recording.cpp"
 #include "random_calls.hpp"
+#include "random_early.hpp"
 #include "random_lists.hpp"
 #include "through_host.hpp"
 #include "whole.cpp"
@@ -101,6 +103,7 @@ namespace {
         std::vector<uint32_t> kernels;  // the moves', as CardDevice takes them
         size_t turn = 0;
         bool chains = false;  // two calls of three are chained: simulated cards wait
+        int named = 1;        // the one of its reads that take() says it reads early
 
         uint32_t share() {
             return cores[turn++ % cores.size()];
@@ -231,6 +234,38 @@ namespace {
                     address(out, c), pages(out), address(a, c), address(b, c)
                 };
             });
+        }
+
+        // add, whose cores read b before they wait for what else the call waits for
+        uint64_t take(const Tensor& out, const Tensor& a, const Tensor& b) {
+            std::vector<std::optional<Command>> commands(queue->cards());
+            std::vector<std::array<uint32_t, 4>> blocks(queue->cards());
+            const uint32_t count = share();
+            for (int c = 0; c < queue->cards(); ++c) {
+                blocks[c] = {address(out, c), pages(out), address(a, c), address(b, c)};
+                Command& command = commands[c].emplace();
+                command.handler = CALL_TAKE;
+                command.program = program;
+                command.cores = count;
+                command.chained = true;
+                command.early = named;
+                command.args[1] = pages(out);
+                command.block = blocks[c];
+            }
+            const Tensor reads[] = {a, b};
+            nb::gil_scoped_release release;
+            return queue->call("take", reads, {&out, 1}, commands);
+        }
+
+        // Of take() on simulated cards: how often b was read with commands before it
+        // under way, and with one of them still to write it.
+        std::pair<uint32_t, uint32_t> sooner() const {
+            std::pair<uint32_t, uint32_t> all;
+            for (const SimCard& card : sim->cards) {
+                all.first += card.sooner;
+                all.second += card.unwritten;
+            }
+            return all;
         }
 
         // out = a on card `card`; the others have no part in it
@@ -512,6 +547,9 @@ NB_MODULE(probe, m) {
                 return c.queue->cards();
             }
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
+        .def("take", &Calls::take)
+        .def("sooner", &Calls::sooner)
+        .def_rw("named", &Calls::named)
         .def("own", &Calls::own, "out"_a, "word"_a, "which"_a = 0, "clears"_a = false)
         .def("session_writes", &Calls::session_writes)
         .def("hold", &Calls::hold)
@@ -623,6 +661,10 @@ NB_MODULE(probe, m) {
         nb::gil_scoped_release release;
         CardDevice device(c.queue, c.exchange, c.kernels);
         return Lists(device, seed).run(calls, times);
+    });
+    m.def("takes", [](Calls& c, uint64_t seed, int calls, int times, bool forgets) {
+        nb::gil_scoped_release release;
+        return EarlySums(c.queue, c.exchange, seed).run(calls, times, forgets);
     });
     m.def("combines", [](Calls& c, uint64_t seed, int count) {
         nb::gil_scoped_release release;

@@ -27,6 +27,7 @@ namespace {
     constexpr uint32_t kSlots = 6;    // of a command: pages in L1 at once
     constexpr uint32_t kNone = ~0u;
     constexpr uint32_t kCastAt = 1 + 2 * kSlots, kCastSlots = 2;  // of casts, in a core
+    constexpr uint32_t kOperandAt = kCastAt + kCastSlots;  // from here to the end
 
     // ahead: as common/ahead.h has it. whole: that, and compute has no part in it.
     // meets: a kernel not changed; its movers end together and it takes all the arena.
@@ -47,6 +48,10 @@ namespace {
         uint32_t slots;
         uint32_t from;                // the command whose pages it reads; kNone: none
         std::vector<uint32_t> after;  // those every core must have left before
+        // One of them, or none: a page of its is read once that one is left, before the
+        // rest of `after` (nn::wait_early), by mover B where it takes all the arena.
+        uint32_t operand = kNone;
+        bool by_b = false;
         bool stands = false;          // compute stops in it: it is given up
         bool spoilt = false;          // it or what it reads was given up
     };
@@ -71,7 +76,7 @@ namespace {
         uint32_t command = kNone, page = 0, what = 0;
     };
 
-    enum What : uint32_t { kBlock = 1, kSource, kMade, kCast };
+    enum What : uint32_t { kBlock = 1, kSource, kMade, kCast, kOperand };
 
     struct Core {
         Ring job_c{1}, job_b{1}, work{8}, ready{8}, done{8}, freed{12}, drained{4},
@@ -82,6 +87,7 @@ namespace {
         std::vector<bool> told;             // commands left everywhere, as known here
         std::vector<std::function<void()>> flying[kRoles];
         uint32_t reading = 0;  // A's reads under way
+        uint32_t bringing = 0, brought = 0;  // B's, and the last command + 1 it read for
         uint32_t casting = 0;  // A's writes to other cores under way
         uint32_t came = 0, emptied = 0;  // words that others count up; 0 between commands
         uint32_t leaving = 0, landing = 0;  // B's writes not sent, not landed
@@ -123,7 +129,7 @@ namespace {
     };
 
     struct Counts {
-        uint32_t ahead = 0, beside = 0, waited = 0, stood = 0, changes = 0;
+        uint32_t ahead = 0, beside = 0, waited = 0, stood = 0, changes = 0, early = 0;
     };
 
     class Grid {
@@ -318,6 +324,32 @@ namespace {
             }
         };
 
+        // Where a command with its room at `at` has the last of its operand.
+        static uint32_t operand_at(const Command& p, uint32_t at) {
+            return takes_all(p.kind) ? kArena - 1 : at + 1 + 2 * p.slots;
+        }
+
+        // Mover `role` asks for the page of its operand.
+        void bring(
+            Core& core, Role role, uint32_t n, uint32_t at, uint32_t& under_way
+        ) {
+            const Command& p = commands_[n];
+            ++under_way;
+            core.flying[role].push_back([=, this, &core, &p, &under_way] {
+                const std::vector<uint32_t>& of = dram_[p.operand];
+                if (!p.spoilt && of[n % of.size()] != p.operand) {
+                    wrong("an operand is read before it is written");
+                }
+                const uint32_t last = operand_at(p, at);
+                const uint32_t first = takes_all(p.kind) ? kOperandAt : last;
+                for (uint32_t i = first; i <= last; ++i) {
+                    put(core, i, {n, 0, kOperand});
+                }
+                core.brought = n + 1;
+                --under_way;
+            });
+        }
+
         struct NoWait {};  // Ahead::told's: here a wait is co_await's
 
         Task mover_a(uint32_t c) {
@@ -404,6 +436,14 @@ namespace {
                     }
                 }
                 core.loaded = false;
+                const bool brings = p.operand != kNone && !p.by_b;
+                const bool unclaimed = brings && takes_all(p.kind) && broken("claims");
+                if (unclaimed) {  // into room that the command before may still use
+                    co_await until(n, [&core, &p] {
+                        return bool(core.told[p.operand]);
+                    });
+                    bring(core, kMoverA, n, 0, core.reading);
+                }
                 const uint32_t end = before.at + before.bytes;
                 if (broken("piece") && !takes_all(p.kind) && at != end && end < kArena) {
                     at = end;
@@ -442,13 +482,28 @@ namespace {
                 }
                 // All above is in the core's own L1: it needs no other core. What the
                 // commands before write is read, and other cores are written to, once
-                // those have left.
+                // those have left; one operand once its own writer has.
+                if (brings && !unclaimed) {
+                    co_await until(n, [&core, &p] {
+                        return broken("operand") || core.told[p.operand];
+                    });
+                    fine &= !abort_[n];
+                    if (fine) {
+                        bring(core, kMoverA, n, at, core.reading);
+                    }
+                }
                 for (const uint32_t m : p.after) {
                     const bool early = (
                         broken("early") || (broken("casts") && m != p.from)
                     );
                     co_await until(n, [&core, m, early] {
                         return early || core.told[m];
+                    });
+                    fine &= !abort_[n];
+                }
+                if (p.operand != kNone) {
+                    co_await until(n, [&core, n] {
+                        return core.brought == n + 1;
                     });
                     fine &= !abort_[n];
                 }
@@ -586,6 +641,9 @@ namespace {
                         }
                     }
                 }
+                co_await When{[&core] {
+                    return core.reading == 0;
+                }};
                 co_await given_up(
                     core,
                     n,
@@ -675,6 +733,9 @@ namespace {
                         break;
                     }
                     const uint32_t from = at + 2 * (i % p.slots);
+                    if (p.operand != kNone) {
+                        look(core, operand_at(p, at - 1), n, 0, kOperand);
+                    }
                     look(core, from, n, i, kSource);
                     co_await When{nullptr};
                     look(core, from, n, i, kSource);
@@ -748,6 +809,14 @@ namespace {
                     continue;
                 }
                 bool fine = true;
+                if (p.operand != kNone && p.by_b) {
+                    co_await until(n, [&core, &p] {
+                        return broken("operand") || core.told[p.operand];
+                    });
+                    if (!abort_[n]) {
+                        bring(core, kMoverB, n, 0, core.bringing);
+                    }
+                }
                 for (const uint32_t m : p.after) {
                     co_await until(n, [&core, m] {
                         return bool(core.told[m]);
@@ -818,8 +887,15 @@ namespace {
                 co_await When{[&core] {
                     return core.landing == 0 || broken("overtakes");
                 }};
-                // mover A may be in the next one by then
+                co_await When{[&core] {
+                    return core.bringing == 0;
+                }};
+                // mover A may be in the next one by then; broken: then so may this one,
+                // with compute still in the room that it reads into
                 co_await until(n, [&core] {
+                    if (broken("joins")) {
+                        return true;
+                    }
                     const uint32_t index = core.finished[kMoverB] + 1;
                     return (
                         core.finished[kMoverA] >= index &&
@@ -923,6 +999,19 @@ int main(int count, char** given) {
                     p.spoilt = commands[from].spoilt;
                 }
             }
+            // an operand of an older command, or of none of those it waits for else
+            const uint32_t older = n != 0 ? random() % n : 0;
+            if (
+                n != 0 && p.kind != kServed && random() % 2 &&
+                commands[older].kind != kChange && commands[older].pages != 0
+            ) {
+                p.operand = older;
+                p.after.push_back(older);
+                p.spoilt = p.spoilt || commands[older].spoilt;
+                p.by_b = takes_all(p.kind) && random() % 2;
+                ++p.need;
+                counts.early += 1;
+            }
             if (p.kind == kCasts) {
                 for (uint32_t m = 0; m < n; ++m) {
                     p.after.push_back(m);
@@ -942,15 +1031,16 @@ int main(int count, char** given) {
     }
     std::printf(
         "%u commands begun with the one before still open, %u beside it, %u waited for "
-        "its room; %u given up, %u changes of program\nright\n",
+        "its room; %u given up, %u changes of program, %u read an operand first\nright\n",
         counts.ahead,
         counts.beside,
         counts.waited,
         counts.stood,
-        counts.changes
+        counts.changes,
+        counts.early
     );
     return (
         counts.ahead < 1000 || counts.beside < 1000 || counts.waited < 1000 ||
-        counts.stood < 50 || counts.changes < 500
+        counts.stood < 50 || counts.changes < 500 || counts.early < 1000
     );
 }

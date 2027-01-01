@@ -76,7 +76,7 @@ class Replay:
         target.bound = abs(value)
 
     def sum(self):
-        """out = a + b, `out` new, a, b or another tensor."""
+        """out = a + b, `out` new, a, b or another tensor; half of them read b early."""
         a = self.pick()
         if a is None:
             return self.upload()
@@ -87,7 +87,8 @@ class Replay:
         if out is None:
             out = Pair(self.make(a.tensor.pages), None, 0.0)
             self.add(out)
-        self.queue.add(out.tensor, a.tensor, b.tensor)
+        gives = self.queue.take if self.dice.random() < 0.5 else self.queue.add
+        gives(out.tensor, a.tensor, b.tensor)
         out.values = [x + y for x, y in zip(a.values, b.values, strict=True)]
         out.bound, out.bad = a.bound + b.bound, out.bad or a.bad or b.bad
 

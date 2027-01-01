@@ -29,6 +29,18 @@ namespace knn {
             return lives;
         }
 
+        // How far before `call` those of the 31 calls before it are.
+        std::vector<uint8_t> backs(const Uses& uses, uint64_t call) {
+            std::vector<uint8_t> found;
+            for (uint32_t bits = uses.bits; bits != 0; bits &= bits - 1) {
+                const uint64_t used = uses.last - __builtin_ctz(bits);
+                if (used != 0 && call - used < KNQ_WINDOW) {
+                    found.push_back(static_cast<uint8_t>(call - used));
+                }
+            }
+            return found;
+        }
+
         // The most bytes alive at one step on `card`.
         uint64_t least_room(
             const Recording& list, const std::vector<Life>& lives, size_t card
@@ -94,11 +106,11 @@ namespace knn {
                     after.merge(writes[one.slot]);
                     after.merge(reads[one.slot]);
                 }
-                steps[i].after.clear();
-                for (uint32_t bits = after.bits; bits != 0; bits &= bits - 1) {
-                    const uint64_t call = after.last - __builtin_ctz(bits);
-                    if (call != 0 && i + 1 - call < KNQ_WINDOW) {
-                        steps[i].after.push_back(static_cast<uint8_t>(i + 1 - call));
+                steps[i].after = backs(after, i + 1);
+                for (std::optional<Part>& part : steps[i].parts) {
+                    if (part && part->command.early >= 0) {
+                        const Named& one = steps[i].reads.at(part->command.early);
+                        part->early = backs(writes[one.slot], i + 1);
                     }
                 }
                 for (const Named& one : steps[i].reads) {

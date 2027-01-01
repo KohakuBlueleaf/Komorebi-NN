@@ -17,6 +17,10 @@
  * command before it is still under way. */
 #define CALL_ALONE 7u
 
+/* out = a + b, the block {out, pages, a, b} (a1 pages too, for compute): b is the one
+ * that it reads early (KNQ_A_EARLY), always chained. */
+#define CALL_TAKE 8u
+
 /* The program whose load takes the cores from all the others, on the simulated card. */
 #define CALL_OWN 3u
 

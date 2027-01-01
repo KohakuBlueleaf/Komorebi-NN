@@ -18,8 +18,10 @@ bool km_program(km::Writer& writer, const km_command_t& command) {
     const km::Partition mine = (
         km::partition(command.a1, writer.me() - km::first(command), km::count(command))
     );
-    const km::SizedTensor out(command.a0, CALL_PAGE);
-    if (handler == CALL_ADD) {
+    const bool takes = handler == CALL_TAKE;  // its reader has waited for both
+    const uint32_t to = takes ? writer.block(command).words[0] : command.a0;
+    const km::SizedTensor out(to, CALL_PAGE);
+    if (handler == CALL_ADD || takes) {
         for (uint32_t page = mine.start; page < mine.start + mine.len; page++) {
             if (
                 !writer.wait_front(CALL_OUT, 1) ||

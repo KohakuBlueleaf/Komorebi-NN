@@ -43,7 +43,15 @@ def calls_program(number=0):
             "fp32_dest_acc_en": True,
             "unpack_to_dest_mode": dict.fromkeys((0, 1), "UnpackToDestFp32"),
         },
-        handlers={"fill": 1, "add": 2, "fail": 3, "hang": 4, "sum": 5, "stamp": 6},
+        handlers={
+            "fill": 1,
+            "add": 2,
+            "fail": 3,
+            "hang": 4,
+            "sum": 5,
+            "stamp": 6,
+            "take": 8,
+        },
     )
 
 
@@ -81,7 +89,7 @@ def watched(calls, seconds=5.0):
 
 
 def replay(probe, calls, options):
-    """Random calls, one in 1500 bad, against numpy."""
+    """Random calls, one in 1500 bad, against numpy. Whether all were right."""
     test = Replay(probe, calls, options.seed, live=40, most=options.pages)
     began = time.perf_counter()
     given = test.run(options.calls, bad=range(500, options.calls, 1500))
@@ -93,6 +101,7 @@ def replay(probe, calls, options):
     )
     test.pairs.clear()
     print(f"bytes still allocated: {calls.allocated()}")
+    return not test.wrong and not calls.lost()
 
 
 def good(calls, tensor):
@@ -105,7 +114,9 @@ def good(calls, tensor):
 
 def hangs(calls):
     """Kernels that never end, alone and with calls behind them on the same cores: one
-    that looks at its stop word, and one that looks at nothing (deaf)."""
+    that looks at its stop word, and one that looks at nothing (deaf). Whether the next
+    call was right each time."""
+    right = True
     late, other, fresh = (calls.empty(1, True) for _ in range(3))
     for deaf in (0, 1):
         for behind in (0, 6):
@@ -122,14 +133,16 @@ def hangs(calls):
                 f"lost {calls.lost()!r}"
             )
             if calls.lost():
-                return
+                return right
             late, other = calls.empty(1, True), calls.empty(1, True)
-            print("  the next call right:", good(calls, fresh), flush=True)
+            right &= (fine := good(calls, fresh))
+            print("  the next call right:", fine, flush=True)
+    return right
 
 
 def bulk(calls):
-    """Uploads and downloads of large tensors: equal, and at what rate."""
-    dice = np.random.default_rng(0)
+    """Uploads and downloads of large tensors: at what rate. Whether all are equal."""
+    dice, right = np.random.default_rng(0), True
     for pages in (1, 256, 4096, 131072):
         data = dice.integers(0, 256, pages * 4096, np.uint8)
         got, tensor = np.zeros_like(data), calls.empty(pages, True)
@@ -141,10 +154,9 @@ def bulk(calls):
             calls.wait(calls.last())
             took = (time.perf_counter() - began) / 3
             rates.append(f"{took * 1e6:.0f} us, {data.nbytes / took / 1e9:.2f} GB/s")
-        print(
-            f"{data.nbytes} B: up {rates[0]}; down {rates[1]}; "
-            f"equal {np.array_equal(data, got)}"
-        )
+        right &= (equal := np.array_equal(data, got))
+        print(f"{data.nbytes} B: up {rates[0]}; down {rates[1]}; equal {equal}")
+    return right
 
 
 def killed(probe, calls, options):
@@ -219,7 +231,8 @@ def account(calls, opened, block):
 
 def many(calls, programs):
     """Calls of each of `programs` programs in turn, their results, and what a call
-    costs whose program the cores hold, and one whose program they fetch first."""
+    costs whose program the cores hold, and one whose program they fetch first. Whether
+    the results were right."""
     calls.cores = [118]
     taken = [calls.empty(118, True) for _ in range(programs)]
     got, wrong = np.zeros(118 * 1024, np.uint32), 0
@@ -240,6 +253,7 @@ def many(calls, programs):
         took = (time.perf_counter() - began) / 3000 * 1e6
         print(f"118 cores, a page each, in a chain, {name}: {took:.2f} us a call")
     calls.program = 0
+    return wrong == 0
 
 
 def rates(calls):
@@ -311,7 +325,7 @@ def cost(calls, options):
 
 
 def main():
-    """What the options name, in one load."""
+    """What the options name, in one load. 1: something was wrong."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cards", default="0")
     parser.add_argument("--build", required=True, help="a folder for the native module")
@@ -365,17 +379,18 @@ def main():
         contextlib.ExitStack() as stack,
     ):
         if probe is None:
-            return
+            return 0
         *kernels, send = opened.kernels()
         calls = probe.on_cards(*opened.queue[:3], send, kernels if own else [])
         stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
+        right = True
         print(f"open after {time.perf_counter() - start:.1f} s", flush=True)
         if options.die:
             killed(probe, calls, options)
         with watched(calls):
             for _ in range(options.rounds if options.calls else 0):
-                replay(probe, calls, options)
+                right &= replay(probe, calls, options)
                 options.seed += 1
         for name in ("exchanges", "combines", "moves"):
             if count := getattr(options, name):
@@ -384,25 +399,27 @@ def main():
                 more = (True,) if name == "exchanges" else ()  # with partial values
                 for seed in range(options.seed, options.seed + options.rounds):
                     if wrong := run(calls, seed, count, *more):
+                        right = False
                         break
                 took = time.perf_counter() - began
                 did = f"{options.rounds} x {count} {name} in {took:.1f} s"
                 print(f"{did}: wrong {wrong!r}", flush=True)
         if options.programs > 1:
-            many(calls, options.programs)
+            right &= many(calls, options.programs)
         if options.rates:
             rates(calls)
         if options.account:
             for words in (0, 122):  # 122: a move's descriptor
                 account(calls, opened, words)
         if options.bulk:
-            bulk(calls)
+            right &= bulk(calls)
         if options.hangs:
-            hangs(calls)
+            right &= hangs(calls)
         if options.costs:
             cost(calls, options)
+    return int(not right)
 
 
 if __name__ == "__main__":
     np.seterr(all="raise")
-    main()
+    sys.exit(main())

@@ -159,6 +159,7 @@ namespace knn {
 
         struct Part {
             nn::plan::Command command;    // without its reads, writes and block
+            int early = -1;               // its `early`, among the step's reads
             std::vector<uint32_t> block;  // the addresses in it taken off
             std::vector<Place> places;    // where they are added
             // The words of draws, taken off too: `storage` is kDrawWords times the

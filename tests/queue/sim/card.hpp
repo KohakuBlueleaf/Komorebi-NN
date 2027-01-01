@@ -20,6 +20,9 @@ struct SimCard {
     // here; stuck: the next load of the device's own program is such a one.
     volatile uint32_t failed = 0, stuck = 0;
     uint32_t others = 0;  // commands the session gave beside the queue
+    // Of CALL_TAKE: the operand read while commands before it ran, and of these the
+    // ones where one of those was still to write it, which is an error.
+    volatile uint32_t sooner = 0, unwritten = 0;
 };
 
 // Runs the thread until it returns: its result.

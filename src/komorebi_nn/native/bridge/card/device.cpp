@@ -385,6 +385,7 @@ namespace knn {
                     blocks[c][one.word] += word_of(draw, one.storage % kDrawWords);
                 }
                 commands[c] = command_of(part.command, blocks[c]);
+                commands[c]->early = part.early;
                 if (check_plans_) {
                     check_plan(name, fresh[c], i, part.command, blocks[c]);
                 }
@@ -455,6 +456,7 @@ namespace knn {
                 }
                 part.emplace();
                 part->command = command_of(one->command, {});
+                part->command.early = one->early;
                 part->block = one->block;
                 for (const KeptPlan::Place& place : one->places) {
                     const Tensor& t = operands[place.storage];
@@ -562,7 +564,7 @@ namespace knn {
             fresh[i].cores == kept.cores && fresh[i].exclusive == kept.exclusive &&
             fresh[i].indexed == kept.indexed && fresh[i].room == kept.room &&
             fresh[i].wide == kept.wide && fresh[i].high == kept.high &&
-            fresh[i].anywhere == kept.anywhere &&
+            fresh[i].anywhere == kept.anywhere && fresh[i].early == kept.early &&
             fresh[i].block.size() == block.size_bytes() &&
             std::memcmp(fresh[i].block.data(), block.data(), block.size_bytes()) == 0
         );
@@ -637,10 +639,15 @@ namespace knn {
                 plans_.add(fresh, key);
             }
         }
-        // the storages a command names by their bank addresses on its card
+        // the storages a command names by their bank addresses on its card; where the
+        // `which`-th of them is among those found (-1: none)
         const auto name_all = [&](
-            const std::vector<uint32_t>& at, int card, std::vector<Tensor>& found
+            const std::vector<uint32_t>& at,
+            int card,
+            std::vector<Tensor>& found,
+            int which = -1
         ) {
+            int place = -1;
             for (const uint32_t bank : at) {
                 const auto holds = [&](const Tensor& t) {
                     const auto& held = static_cast<const CardStorage&>(*t.storage);
@@ -659,10 +666,15 @@ namespace knn {
                 const auto same = [&](const Tensor& t) {
                     return t.storage == tensor->storage;
                 };
-                if (std::none_of(found.begin(), found.end(), same)) {
-                    found.push_back(*tensor);
+                auto held = std::find_if(found.begin(), found.end(), same);
+                if (held == found.end()) {
+                    held = found.insert(found.end(), *tensor);
+                }
+                if (which-- == 0) {
+                    place = static_cast<int>(held - found.begin());
                 }
             }
+            return place;
         };
         std::vector<Tensor> reads, writes;
         std::vector<std::optional<Command>> commands(n);
@@ -682,7 +694,7 @@ namespace knn {
                         from.block.size() / 4
                     }
                 );
-                name_all(from.reads, c, reads);
+                commands[c]->early = name_all(from.reads, c, reads, from.early);
                 name_all(from.writes, c, writes);
             }
             if (poison_ >= 0) {

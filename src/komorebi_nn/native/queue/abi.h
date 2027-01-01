@@ -38,6 +38,9 @@
 /* of a chained command, its argument for that: bit d, the card's d-th command before
  * it, which every core must have left before this one reads or writes */
 #define KNQ_A_BEFORE 5u
+/* The same for one operand that it reads early (Command::early), those alone that this
+ * one waits for; bit 0: it is said. A 0 says nothing: then KNQ_A_BEFORE holds. */
+#define KNQ_A_EARLY 4u
 /* Of a command that may stand anywhere on the grid (Command::wide): the first core of
  * its rectangle, column | row << 8. */
 #define KNQ_A_PLACE 2u
