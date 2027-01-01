@@ -434,4 +434,29 @@ namespace knn::host {
         return out;
     }
 
+    void HostDevice::nms(const Operand& boxes, double threshold, const Tensor& flags) {
+        count("nms");
+        tell(Call::nms);
+        const std::vector<double> wide = read(boxes, 0);
+        const std::vector<float> x(wide.begin(), wide.end());
+        const int64_t n = boxes.shape[1];
+        const float *x1 = x.data(), *y1 = x1 + n, *x2 = y1 + n, *y2 = x2 + n;
+        const auto area = [&](int64_t i) -> float {
+            const float across = x2[i] - x1[i], down = y2[i] - y1[i];
+            return across * down;
+        };
+        std::vector<int32_t> stays(n, 1);
+        for (int64_t i = 0; i < n; ++i) {
+            for (int64_t j = i + 1; stays[i] && j < n; ++j) {
+                const float across = std::min(x2[i], x2[j]) - std::max(x1[i], x1[j]);
+                const float down = std::min(y2[i], y2[j]) - std::max(y1[i], y1[j]);
+                const float inter = std::max(across, 0.0f) * std::max(down, 0.0f);
+                const float both = area(i) + area(j);
+                const float all = both - inter;
+                stays[j] = stays[j] && !(inter / all > threshold);
+            }
+        }
+        upload(stays.data(), flags);
+    }
+
 }  // namespace knn::host

@@ -92,6 +92,7 @@ namespace knn {
         scan,
         sort,
         nonzero,
+        nms,
         count_
     };
 
@@ -614,6 +615,11 @@ namespace knn {
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
         virtual Tensor nonzero(const Operand& in) = 0;
+        // `boxes` [4, n] fp32, on every card: all x1, all y1, x2, y2, in order. `flags`
+        // [n] i32: 1 where no earlier box that stays overlaps it more than `threshold`.
+        virtual void nms(
+            const Operand& boxes, double threshold, const Tensor& flags
+        ) = 0;
         // `in` written to `out`, of its shape and placement: one is a block float, the
         // other a bf16 or fp32. A block float rounds to nearest, ties to even; back it
         // is exact.

@@ -410,6 +410,7 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | sort, topk | `sorts_in_torch.py` |
 | random numbers | `randoms_in_torch.py` |
 | `nonzero` and masks | `scans_in_torch.py`; it is gathered first, never split |
+| torchvision's `nms` and `roi_align` | `vision_in_torch.py`; the boxes are gathered first, never split |
 | kernels of a user's own | `own_on_card.py`; their tensors are whole on every card |
 | what the cards add up, alone and several at once | `shared_in_torch.py`; `models_in_torch.py`, against one card |
 

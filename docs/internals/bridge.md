@@ -300,6 +300,9 @@ view in its `Input`. `into` names a map writing in place.
 | scan, gather and map | `masked_scatter` |
 | sort | `sort` `topk` |
 | nonzero | `nonzero` |
+| sort, nms and nonzero | torchvision's `nms` |
+| gather and reduce | torchvision's `roi_align` |
+| map and scatter | torchvision's `_roi_align_backward` |
 | map with a draw, a random number for each element | `rand` `randn` `native_dropout` |
 | random and sort | `randperm` |
 

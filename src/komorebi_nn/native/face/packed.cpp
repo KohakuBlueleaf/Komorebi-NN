@@ -34,21 +34,6 @@ namespace knn::face {
 
         // ---- torch.nn.attention.varlen, whose operators have these names ----
 
-        // The arguments of a boxed call, by name.
-        struct Arguments {
-            const c10::FunctionSchema& schema;
-            at::ArrayRef<c10::IValue> values;
-
-            const c10::IValue& operator[](const char* name) const {
-                for (size_t k = 0; k < values.size(); ++k) {
-                    if (schema.arguments()[k].name() == name) {
-                        return values[k];
-                    }
-                }
-                TORCH_CHECK(false, schema.name(), " has no argument ", name);
-            }
-        };
-
         std::vector<int64_t> offsets(
             const c10::IValue& value, std::vector<int64_t> none = {}
         ) {

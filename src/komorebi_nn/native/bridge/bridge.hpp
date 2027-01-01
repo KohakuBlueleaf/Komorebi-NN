@@ -436,6 +436,8 @@ namespace knn {
         );
         // Positions of the elements that are not 0: [n, rank], i32. Waits.
         Tensor nonzero(const Input& in);
+        // Of `boxes` [4, n] fp32 in order, which stay (Device::nms): [n], i32.
+        Tensor nms(const Input& boxes, double threshold);
 
         // ---- random ----
 
