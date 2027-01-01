@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <utility>
 
 #include "bridge/placing.hpp"
 #include "kernels/plan/map.hpp"
@@ -287,6 +288,17 @@ namespace knn {
         products_.erase(products_.begin() + static_cast<std::ptrdiff_t>(k));
         Whose whose;
         add(whose, product);
+
+        struct Making {
+            const Storage*& now;
+            const Storage* const before;
+
+            ~Making() {
+                now = before;
+            }
+        };
+
+        const Making making{making_, std::exchange(making_, product.out.storage.get())};
         give_product_(product, whose);
     }
 
@@ -484,6 +496,9 @@ namespace knn {
     }
 
     void HeldMaps::give_readers(const Tensor& tensor) {
+        if (tensor.storage.get() == making_) {
+            return;
+        }
         const auto of = [&](const Operand& in) {
             return in && in.base.storage == tensor.storage;
         };

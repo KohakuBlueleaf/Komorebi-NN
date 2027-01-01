@@ -202,7 +202,10 @@ def main():
             )
         except Exception as error:
             told, part = f"{told}: {str(error)[:200]}", float("inf")
-        if part > {torch.float32: 2e-6, torch.bfloat16: 4e-3}.get(given[0].dtype, 0):
+        bound = {torch.float32: 2e-6, torch.bfloat16: 4e-3}.get(given[0].dtype, 0)
+        if bound == 4e-3 and " mean " in told:
+            bound = 6e-3  # the sum, the quotient and the CPU's answer, 2^-9 each
+        if part > bound:
             wrong += 1
             if wrong <= 12:
                 print(f"case {i}: {told}: {part:.1e}", flush=True)

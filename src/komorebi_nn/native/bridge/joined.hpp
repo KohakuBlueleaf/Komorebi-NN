@@ -93,7 +93,8 @@ namespace knn {
 
         // Gives what makes `tensor`, before another call reads it.
         void give_maker(const Tensor& tensor);
-        // Gives what reads `tensor`, before another call writes it.
+        // Gives what reads `tensor`, before another call writes it; nothing while that
+        // call is the held product which makes it: they read what it writes.
         void give_readers(const Tensor& tensor);
         void give_all();
 
@@ -124,6 +125,7 @@ namespace knn {
         GiveEnded give_ended_;
         std::vector<Group> held_;
         std::vector<HeldProduct> products_;
+        const Storage* making_ = nullptr;  // by the product that is being given
     };
 
 }  // namespace knn

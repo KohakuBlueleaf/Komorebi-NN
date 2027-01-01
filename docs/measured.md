@@ -21,7 +21,8 @@ Unless a section says otherwise:
   full clock; TT-NN too.
 - **Versions**: Komorebi 2cb7779ed, tt-metal v0.81.1, PyTorch 2.15.0 for the card and
   2.14.1 with CUDA 12.6 for the V100, Linux 7.0.0-56, Tenstorrent's driver 2.13.0, NVIDIA's driver 580.196.
-- **The day** is 2027-01-01, the build commit b65ac39; the V100's columns are of 2026-12-25. The machine has 96 CPUs and
+- **The day** is 2027-01-01, the build commit b65ac39, for the models, attention, the
+  embedding and where a step's time goes 1926b59; the V100's columns are of 2026-12-25. The machine has 96 CPUs and
   other work on it: its load was 1 to 44 while the card was timed.
 - **Since the tables of 2026-12-25** a product takes two phases and not three: HiFi2 is the default now, as TT-NN's
   times
