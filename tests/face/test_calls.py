@@ -24,6 +24,31 @@ def test_attention_with_key_lengths(close):
         close(out[b : b + 1], F.scaled_dot_product_attention(q[b : b + 1], wide, wide))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(
+    "shape", [(1, 3, 49, 40), (49, 40), (2, 1, 1, 40), (2, 3, 49, 1), (2, 3, 49, 40)]
+)
+def test_attention_whose_mask_learns(shape, dtype, close, counted):
+    """One call each way, and the gradients of fp32, the mask's in its own dtype."""
+    sizes = [(49, 32), (40, 32), (40, 32), (49, 32)]
+    *given, w = (torch.randn(2, 3, *s).bfloat16() for s in sizes)
+    given.append(torch.randn(shape).to(dtype))
+    tt = [x.to("tt").requires_grad_() for x in given]
+    cpu = [x.float().requires_grad_() for x in given]
+
+    def call():
+        out = F.scaled_dot_product_attention(*tt)
+        return [out, *torch.autograd.grad(out, tt, w.to("tt"))]
+
+    made, counts = counted(call)
+    assert counts["attention"] == counts["attention_backward"] == 1
+    assert made[-1].dtype == dtype
+    out = F.scaled_dot_product_attention(*cpu)
+    wanted = [out, *torch.autograd.grad(out, cpu, w.float())]
+    for a, b in zip(made, wanted, strict=True):
+        close(a.float(), b, 1e-2, 2e-2)
+
+
 def test_packed_attention(close):
     at = [0, 3, 3, 9, 10]
     q, k, v = (torch.randn(10, 2, 8, requires_grad=True) for _ in range(3))

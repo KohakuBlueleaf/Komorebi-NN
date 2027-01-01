@@ -64,8 +64,9 @@ namespace nn {
         uint32_t place_ = 0;
     };
 
-    // Writes each turn's dq, and after a head of k's last turn its dk and dv, which the
-    // strip's cores sum by sending each other their parts.
+    // Writes each turn's dq, D before it where it is asked for, and after a head of k's
+    // last turn its dk and dv, which the strip's cores sum by sending each other their
+    // parts.
     template <typename Core>
     class BackwardResults {
     public:
@@ -95,7 +96,7 @@ namespace nn {
                 core.consume(summed);
                 core.produce(came);
             }
-            more_ = turns_.next();
+            next_turn();
         }
 
         bool done() const {
@@ -111,6 +112,24 @@ namespace nn {
             }
             invalidate_l1_cache();
             switch (state_) {
+                case kScores:
+                    if (unread(made_) == 0) {
+                        return false;
+                    }
+                    if (write_scores(
+                        p_, arena_, turns_.run, turns_.rows, turns_.keys, at_
+                    )) {
+                        return true;
+                    }
+                    state_ = kScoresSent;
+                    return true;
+                case kScoresSent:
+                    if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                        return false;
+                    }
+                    cb_pop_front(made_, 1);
+                    state_ = kRows;
+                    return true;
                 case kRows:
                     if (turns_.rows.count != 0) {
                         if (unread(made_) == 0) {
@@ -202,7 +221,8 @@ namespace nn {
                 return watch::kDone;
             }
             return (
-                state_ == kRowsSent || state_ == kSent || state_ == kKeysSent
+                state_ == kScoresSent || state_ == kRowsSent || state_ == kSent ||
+                    state_ == kKeysSent
                     ? watch::kSends
                     : state_ == kArrive
                         ? watch::kArrival
@@ -215,6 +235,8 @@ namespace nn {
 
     private:
         enum State : uint32_t {
+            kScores,
+            kScoresSent,
             kRows,
             kRowsSent,
             kWhole,
@@ -239,7 +261,8 @@ namespace nn {
 
         void next_turn() {
             more_ = turns_.next();
-            state_ = kRows;
+            state_ = p_.learns && turns_.rows.count != 0 ? kScores : kRows;
+            at_ = 0;
         }
 
         // The other cores' tiles of this round, to their places at them.

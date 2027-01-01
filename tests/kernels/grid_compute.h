@@ -29,7 +29,16 @@ enum class UnpackDestination { SrcRegs };
 constexpr uint32_t ADDR_MOD_7 = 7;
 
 namespace p_stall {
-    enum { STALL_SFPU, STALL_SYNC, MATH, WAIT_SFPU, STALL_ON_ZERO, STALL_PACK, PACK };
+    enum {
+        STALL_SFPU,
+        STALL_MATH,
+        STALL_SYNC,
+        MATH,
+        WAIT_SFPU,
+        STALL_ON_ZERO,
+        STALL_PACK,
+        PACK
+    };
 }
 
 namespace mutex {
@@ -201,7 +210,8 @@ namespace grid {
     // What the units are set for.
     inline uint32_t source = kB16, packs = kA16;
     inline bool adds = false;
-    inline uint32_t half = 0;  // of Dst, math's or pack's
+    inline bool turns = false;  // a copied tile
+    inline uint32_t half = 0;   // of Dst, math's or pack's
 
     inline float (&dst())[4][1024] {
         return mine->dst[half % 2];
@@ -304,7 +314,8 @@ namespace nn::matrix {  // attention/matrix.hpp
 
 }  // namespace nn::matrix
 
-inline void copy_init(uint32_t, uint32_t = 0, uint32_t = 0) {
+inline void copy_init(uint32_t, uint32_t turned = 0, uint32_t = 0) {
+    grid::turns = turned != 0;
 }
 
 inline void copy_tile(uint32_t buffer, uint32_t i, uint32_t to) {
@@ -317,7 +328,10 @@ inline void copy_tile(uint32_t buffer, uint32_t i, uint32_t to) {
     }));
     MATH(({
         const grid::Unpacked what = got();
-        std::copy(what.a.at(0).begin(), what.a.at(0).end(), grid::dst()[to]);
+        for (uint32_t i = 0; i < 1024; ++i) {
+            const uint32_t from = grid::turns ? i % 32 * 32 + i / 32 : i;
+            grid::dst()[to][i] = what.a.at(0)[from];
+        }
     }));
 }
 
@@ -335,8 +349,16 @@ inline void tile_regs_acquire_math_clear() {
     }));
 }
 
+// Dst keeps what it held two halves ago.
 inline void tile_regs_acquire() {
-    tile_regs_acquire_math_clear();
+    MATH(({
+        std::unique_lock held(mine->lock);
+        if (!mine->moved.wait_for(held, std::chrono::seconds(20), [] {
+            return mine->full < 2;
+        })) {
+            fail("waits for a half of Dst");
+        }
+    }));
 }
 
 inline void tile_regs_commit() {
@@ -410,6 +432,13 @@ void pack_tile(uint32_t from, uint32_t buffer, uint32_t to) {
                 }
                 std::memcpy(tile + 4 * item, &value, 4);
             } else {
+                if (grid::adds) {
+                    uint32_t held = 0;
+                    std::memcpy(
+                        reinterpret_cast<uint8_t*>(&held) + 2, tile + 2 * item, 2
+                    );
+                    value += std::bit_cast<float>(held);
+                }
                 const uint32_t bits = std::bit_cast<uint32_t>(value);
                 const uint32_t odd = bits >> 16 & 1;
                 const uint16_t near = (bits + 0x7FFF + odd) >> 16;  // to nearest even
@@ -456,5 +485,50 @@ void transpose_dest_init() {
 }
 
 template <bool, bool = false>
-void transpose_dest(uint32_t) {
+void transpose_dest(uint32_t tile) {
+    MATH(({
+        float* const x = grid::dst()[tile];
+        for (uint32_t i = 0; i < 1024; ++i) {
+            if (i / 32 < i % 32) {
+                std::swap(x[i], x[i % 32 * 32 + i / 32]);
+            }
+        }
+    }));
+}
+
+// What the gradients' code has beside: elements' products, and zeros in Dst by faces.
+namespace p_zeroacc {
+    enum { CLR_16 };
+}
+
+namespace p_setrwc {
+    enum { CLR_NONE, SET_ABD_F };
+}
+
+constexpr uint32_t ADDR_MOD_1 = 1;
+#define TTI_SETRWC(...) void()
+#define TT_ZEROACC(mode, wide, high, step, face) zero_face(face)
+
+inline void zero_face(uint32_t face) {
+    for (uint32_t i = 0; i < 1024; ++i) {
+        if ((i / 512 * 2 + i % 32 / 16) == face % 4) {
+            grid::dst()[face / 4][i] = 0;
+        }
+    }
+}
+
+inline void mul_init(uint32_t, uint32_t, bool) {
+}
+
+inline void mul_tiles(uint32_t a, uint32_t b, uint32_t i, uint32_t j, uint32_t to) {
+    UNPACK((put({
+        {grid::load(interfaces[a].fifo_rd_ptr + i * 2048, a)},
+        {grid::load(interfaces[b].fifo_rd_ptr + j * 2048, b)}
+    })));
+    MATH(({
+        const grid::Unpacked what = got();
+        for (uint32_t k = 0; k < 1024; ++k) {
+            grid::dst()[to][k] = what.a.at(0)[k] * what.b.at(0)[k];
+        }
+    }));
 }

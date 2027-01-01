@@ -3530,25 +3530,28 @@ namespace knn {
         return {result(out, q), lse};
     }
 
-    std::array<Input, 3> Bridge::attention_backward(
+    std::array<Input, 4> Bridge::attention_backward(
         const Input& grad,
         const Input& q,
         const Input& k,
         const Input& v,
         const Input& out,
         const Input& lse,
-        const AttentionCall& how_in
+        const AttentionCall& how_in,
+        bool learns
     ) {
         check_attention(q, k, v);
         AttentionCall how = how_in;
         if (how.mask) {
             how.mask = with_rank(how.mask, 4);
         }
+        const Dims scores{q.shape()[0], q.shape()[1], q.shape()[2], k.shape()[2]};
         if (out.shape().count() == 0 || k.shape()[2] == 0) {
             return {
                 filled(q.dtype(), q.shape(), 0),
                 filled(k.dtype(), k.shape(), 0),
-                filled(v.dtype(), v.shape(), 0)
+                filled(v.dtype(), v.shape(), 0),
+                learns ? Input(filled(q.dtype(), scores, 0)) : Input{}
             };
         }
         const Input inputs[] = {grad, q, k, v, out, lse, how.mask};
@@ -3580,6 +3583,7 @@ namespace knn {
                 made[n] = result(grads[n], of);
             }
         }
+        const Tensor dscores = learns ? fresh(q.dtype(), scores, way.out) : Tensor{};
         device_->attention_backward(
             from[0],
             from[1],
@@ -3590,9 +3594,10 @@ namespace knn {
             a,
             grads[0],
             grads[1],
-            grads[2]
+            grads[2],
+            dscores ? Operand(dscores, cards_) : Operand{}
         );
-        return {made[0], made[1], made[2]};
+        return {made[0], made[1], made[2], dscores ? Input(dscores) : Input{}};
     }
 
     std::pair<Input, Input> Bridge::max_pool(

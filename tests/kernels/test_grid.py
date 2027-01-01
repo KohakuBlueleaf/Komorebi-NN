@@ -25,10 +25,12 @@ CPUS = {
 HEADERS = (
     "cb_api",
     "compute_kernel_api",
+    "eltwise_binary",
     "matmul",
     "pack",
     "reconfig_data_format",
     "tile_move_copy",
+    "transpose_dest",
     "experimental/matmul_custom",
     "experimental/reg_api",
 )
@@ -37,10 +39,10 @@ HEADERS = (
 MOVERS, COMPUTE = (3, 4), (0, 1, 2)
 
 
-def build(folder, changed=None, made=None):
-    """The program, its libraries and a folder for their copies. `changed`: (attention/
-    file, text, other text), for which the libraries that have it are built, the rest
-    being those of `made`."""
+def build(folder, changed=None, made=None, program="grid"):
+    """`program`.cpp, its libraries and a folder for their copies. `changed`: (a file of
+    attention/, text, other text), for which the libraries that have it are built, the
+    rest being those of `made`."""
     compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
@@ -55,7 +57,8 @@ def build(folder, changed=None, made=None):
         text = path.read_text()
         assert text.count(changed[1]) == 1
         path.write_text(text.replace(*changed[1:]))
-        parts = {"attend.hpp": COMPUTE, "flow.h": MOVERS + COMPUTE}
+        parts = {name: COMPUTE for name in ("attend.hpp", "backward.hpp", "long.hpp")}
+        parts["flow.h"] = MOVERS + COMPUTE
         wanted = parts.get(changed[0], MOVERS)
     for name in HEADERS:
         header = folder / "api" / "compute" / f"{name}.h"
@@ -64,7 +67,7 @@ def build(folder, changed=None, made=None):
     flags = [compiler, "-std=c++20", "-O2", "-w", "-fpermissive", "-pthread"]
     flags += [f"-I{folder}", f"-I{kernels}", f"-I{HERE}", f"-I{KERNELS.parent}"]
     paths = list(made or [folder / "grid", *range(5)])
-    jobs = [] if made else [[*flags, HERE / "grid.cpp", "-ldl", "-o", paths[0]]]
+    jobs = [] if made else [[*flags, HERE / f"{program}.cpp", "-ldl", "-o", paths[0]]]
     for cpu, (name, compiled) in enumerate(CPUS.items()):
         if cpu not in wanted:
             continue
@@ -72,7 +75,7 @@ def build(folder, changed=None, made=None):
         here = [f"-DCPU={cpu}", f"-D{name}", f"-DCOMPILE_FOR_{compiled}"]
         # hidden, or g++ makes one variable of all CPUs' of a name
         here += ["-shared", "-fPIC", "-Wl,-Bsymbolic", "-fvisibility=hidden"]
-        here += ["-fvisibility-inlines-hidden", HERE / "grid_cpu.cpp"]
+        here += ["-fvisibility-inlines-hidden", HERE / f"{program}_cpu.cpp"]
         jobs.append([*flags, *here, "-o", paths[1 + cpu]])
     running = [subprocess.Popen(job, stderr=subprocess.PIPE, text=True) for job in jobs]
     said = [each.communicate()[1] for each in running]

@@ -1858,35 +1858,38 @@ namespace knn {
         const Attention& how,
         const Operand& dq,
         const Operand& dk,
-        const Operand& dv
+        const Operand& dv,
+        const Operand& dscores
     ) {
         const Dims kept = how.mask ? how.mask.shape : Dims{};
         const bool rows = (
             kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
         );
-        plain_attention(how, q, k, rows);
+        plain_attention(how, q, k, rows && !dscores);
+        std::vector<Tensor> operands{
+            grad.base,
+            q.base,
+            k.base,
+            v.base,
+            out.base,
+            lse.base,
+            dq.base,
+            dk.base,
+            dv.base
+        };
+        if (dscores) {
+            operands.push_back(dscores.base);
+        }
         run(
             "attention_backward",
-            with_mask(
-                {
-                    grad.base,
-                    q.base,
-                    k.base,
-                    v.base,
-                    out.base,
-                    lse.base,
-                    dq.base,
-                    dk.base,
-                    dv.base
-                },
-                how.mask
-            ),
-            CallKey::of(key_of(how), grad, q, k, v, out, lse, dq, dk, dv),
+            with_mask(operands, how.mask),
+            CallKey::of(key_of(how), grad, q, k, v, out, lse, dq, dk, dv, dscores),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (q.local(see.card).count() == 0) {
                     return;
                 }
                 plan::View mask;
+                const plan::View scores = dscores ? see(dscores) : plan::View{};
                 plan::plan_attention_backward(
                     see(grad),
                     see(q),
@@ -1900,6 +1903,7 @@ namespace knn {
                     see(dq),
                     see(dk),
                     see(dv),
+                    dscores ? &scores : nullptr,
                     at,
                     commands
                 );

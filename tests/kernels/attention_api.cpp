@@ -81,6 +81,7 @@ int nn_plan_attention_backward(
                 dq,
                 dk,
                 dv,
+                nullptr,
                 whole(card),
                 commands,
                 only(strip)

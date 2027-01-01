@@ -39,6 +39,15 @@ namespace nn::vec {
         }
     }
 
+    inline void lay_mask(uint32_t count, uint32_t rise, uint32_t per) {
+        for (uint32_t i = 0; i < count * 1024; ++i) {
+            float& x = grid::dst()[i / 1024][i % 1024];
+            const float less = x + grid::dst()[rise][i % 1024];
+            x = std::max(less * std::bit_cast<float>(per), -1e30f);
+        }
+        grid::dst()[rise][17] = 0;
+    }
+
     inline void fill_tail(uint32_t tile, uint32_t tail, uint32_t bits, uint32_t bands) {
         rows(
             [&](uint32_t row) {
@@ -181,6 +190,61 @@ namespace nn::vec {
     }
 
     inline void drop(uint32_t, uint32_t, const Weights&) {
+    }
+
+    // ---- the gradients; a row's m is in the state's column 1 ----
+
+    inline void fill_kept(uint32_t bits) {
+        std::fill_n(grid::dst()[2], 1024, std::bit_cast<float>(bits));
+    }
+
+    template <bool first>
+    void add_dots() {
+        for (uint32_t i = 0; i < 1024; ++i) {
+            float& sum = grid::dst()[2][i / 32 * 32];
+            sum = (
+                (first && i % 32 == 0 ? 0 : sum) + grid::dst()[0][i] * grid::dst()[1][i]
+            );
+        }
+    }
+
+    inline void set_rows() {
+        rows([](uint32_t row) {
+            float* const state = grid::dst()[3] + row;
+            state[0] = kUnity - state[0] * 1.44269504f;
+            state[1] = grid::dst()[2][row];
+        });
+    }
+
+    inline void cut_left(uint32_t count) {
+        for (uint32_t i = 0; i < count * 1024; ++i) {
+            float& x = grid::dst()[i / 1024][i % 1024];
+            x = std::bit_cast<float>(std::bit_cast<uint32_t>(x) & 0xFFFE0000);
+        }
+    }
+
+    inline void add_shares(uint32_t scale) {
+        for (uint32_t i = 0; i < 1024; ++i) {
+            grid::dst()[0][i] = std::bit_cast<float>(scale) *
+                (grid::dst()[0][i] + grid::dst()[1][i] * grid::dst()[2][i]);
+        }
+    }
+
+    inline void move_mean() {
+        rows([](uint32_t row) {
+            grid::dst()[3][row + 1] -= grid::dst()[0][row];
+        });
+    }
+
+    template <bool drops>
+    void differences(uint32_t scale) {
+        for (uint32_t i = 0; i < 1024; ++i) {
+            float &p = grid::dst()[0][i], &d = grid::dst()[1][i];
+            const float kept = drops ? grid::dst()[2][i] : 1;
+            const float mean = grid::dst()[3][i / 32 * 32 + 1];
+            d = std::bit_cast<float>(scale) * p * (d * kept - mean);
+            p *= kept;
+        }
     }
 }  // namespace nn::vec
 

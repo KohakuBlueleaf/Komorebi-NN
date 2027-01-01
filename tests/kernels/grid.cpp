@@ -2,68 +2,9 @@
 // of cores, a thread for each CPU: does everybody end, and is every number right?
 // Arguments: the five libraries, a folder for a copy of each for each core, and how
 // many calls to make.
-#define CPU 5
-
-#include "grid_metal.h"
-
-#include <dlfcn.h>
-#include <signal.h>
-#include <sys/mman.h>
-
-#include <filesystem>
-#include <memory>
-#include <random>
-#include <string>
-#include <thread>
-
-#include "plan/attention.hpp"
-
-using namespace nn;
-using namespace nn::plan;
+#include "grid_host.h"
 
 namespace {
-    using CpuRuns = void (*)(
-        grid::Core*, grid::Card*, uint32_t, uint32_t, const uint32_t*, uint32_t
-    );
-    constexpr uint32_t kMost = 120, kBankBytes = 64 << 20;  // cores
-    CpuRuns g_cpus[kMost][5];
-    grid::Card g_card;
-    uint32_t g_next = 4096;
-
-    uint32_t take(int64_t pages, uint32_t bytes) {
-        const uint32_t at = g_next;
-        g_next += (pages + 7) / 8 * bytes;
-        return at;
-    }
-
-    Store store(uint8_t type, bool tiles, std::vector<int64_t> shape) {
-        Store s{0, type, tiles, std::move(shape)};
-        s.address = take(pages_of(s), 1024u << item_shift(type));
-        return s;
-    }
-
-    // Byte `offset` of page `page` of a storage whose pages have `bytes`.
-    uint8_t* page_at(uint32_t address, uint32_t page, uint32_t bytes, uint32_t offset) {
-        return g_card.bank[page % 8] + address + page / 8 * bytes + offset;
-    }
-
-    // Element [m, r, c] of a tiled bf16 or fp32 storage of matrices `wide` tiles across
-    // and `high` down.
-    uint8_t* element(
-        const Store& s, uint32_t wide, uint32_t high, uint32_t m, uint32_t r, uint32_t c
-    ) {
-        const uint32_t page = (m * high + r / 32) * wide + c / 32;
-        const uint32_t item = (r & 16) << 5 | (c & 16) << 4 | (r & 15) << 4 | (c & 15);
-        const uint32_t shift = item_shift(s.type);
-        return page_at(s.address, page, 1024u << shift, item << shift);
-    }
-
-    float read16(const uint8_t* at) {
-        uint32_t word = 0;
-        std::memcpy(reinterpret_cast<uint8_t*>(&word) + 2, at, 2);
-        return std::bit_cast<float>(word);
-    }
-
     // [batch, tokens, heads * width], as a model holds heads of whole tiles; or [batch,
     // heads, tokens, width].
     struct Heads {
@@ -103,7 +44,8 @@ namespace {
     struct Call {
         uint32_t batch, heads, share, queries, keys, width, value;
 
-        enum Kind { kPlain, kCausal, kRow, kFull, kKinds } kind;
+        // kOwn: as kFull, and a mask of each head's own is added beside
+        enum Kind { kPlain, kCausal, kRow, kFull, kOwn, kKinds } kind;
 
         Heads q, k, v, out;
         Store lse;
@@ -119,12 +61,34 @@ namespace {
                     ? true
                     : kind == kCausal
                         ? j <= i
-                        : sees [(b * (kind == kFull ? queries : 1) +
-                             (kind == kFull ? i : 0)) *
+                        : sees [(b * (kind >= kFull ? queries : 1) +
+                             (kind >= kFull ? i : 0)) *
                                 keys +
                             j
                         ] != 0
             );
+        }
+
+        // What a mask of kOwn adds where a key is seen, bf16's numbers, in some rows
+        // all the same and far below 0; and a row's largest of it.
+        float added(uint32_t b, uint32_t h, uint32_t i, uint32_t j) const {
+            const uint32_t at = ((b * heads + h) * 5 + i * 11 + j * 7) % 23;
+            const float low = -1073741824;
+            return (
+                kind != kOwn
+                    ? 0
+                    : i % 3 == 0
+                        ? low
+                        : 14.0f * (i % 3) - 42 + at / 8.0f
+            );
+        }
+
+        float largest(uint32_t b, uint32_t h, uint32_t i) const {
+            float most = -INFINITY;
+            for (uint32_t j = 0; j < keys; ++j) {
+                most = seen(b, i, j) ? std::max(most, added(b, h, i, j)) : most;
+            }
+            return most;
         }
     };
 
@@ -266,6 +230,9 @@ namespace {
             c.with_lse = usual->with_lse;
             c.drops = usual->drops;
         }
+        if (c.kind == Call::kOwn) {  // the movers read a row that is alone
+            c.queries = std::max(c.queries, 2u);
+        }
         c.scale = 1 / std::sqrt(double(c.width));
         const auto heads = [&](uint32_t tokens, uint32_t many, uint32_t width) {
             std::vector<int64_t> shape{c.batch, tokens, int64_t(many) * width};
@@ -306,7 +273,7 @@ namespace {
         fill(c.v, c.batch, 1, random);
         View mask;
         if (c.kind >= Call::kRow) {
-            const uint32_t rows = c.kind == Call::kFull ? c.queries : 1;
+            const uint32_t rows = c.kind >= Call::kFull ? c.queries : 1;
             c.sees.resize(size_t(c.batch) * rows * c.keys);
             for (uint32_t row = 0; row < c.batch * rows; ++row) {
                 const uint32_t some = random() % c.keys, begin = random() % (some + 1);
@@ -323,6 +290,11 @@ namespace {
                 *page_at(bytes.address, i / 1024, 1024, i % 1024) = c.sees[i];
             }
             mask = View::whole(bytes);
+        }
+        if (c.kind == Call::kOwn) {
+            mask = View::whole(
+                store(kBf16, true, {c.batch, c.heads, c.queries, c.keys})
+            );
         }
         Weighing how;
         how.mask = c.kind >= Call::kRow ? &mask : nullptr;
@@ -374,7 +346,42 @@ namespace {
                 recut(c.p, cores, random);
             } while (!c.p.hands_norms || c.p.lines < 3 || c.p.pieces < 3);
         }
-        if (c.p.weights.masked) {  // what a map makes of the mask before
+        if (c.kind == Call::kOwn) {  // the mask, and what commands before make of it
+            if (c.p.weights.per == 0) {
+                std::puts("a mask of each head's own is not read as it lies");
+                std::exit(2);
+            }
+            const uint32_t wide = (c.keys + 31) / 32, high = (c.queries + 31) / 32;
+            const Store rise{c.p.weights.rise.address, kBf16, true, {}};
+            const auto put = [](uint8_t* at, float x) {
+                const uint32_t bits = std::bit_cast<uint32_t>(x);
+                std::memcpy(at, reinterpret_cast<const uint8_t*>(&bits) + 2, 2);
+            };
+            for (uint32_t n = 0; n < c.batch * c.heads; ++n) {
+                const uint32_t b = n / c.heads, h = n % c.heads;
+                for (uint32_t i = 0; i < high * 32; ++i) {
+                    const bool row = i < c.queries;  // past the shape: no number
+                    const float most = row ? c.largest(b, h, i) : NAN;
+                    for (uint32_t j = 0; j < wide * 32; ++j) {
+                        const bool in = row && j < c.keys;
+                        const float x = (
+                            !in
+                                ? NAN
+                                : c.seen(b, i, j)
+                                    ? c.added(b, h, i, j)
+                                    : -INFINITY
+                        );
+                        put(element(mask.store, wide, high, n, i, j), x);
+                    }
+                    for (uint32_t j = 0; j < 32; ++j) {
+                        put(
+                            element(rise, 1, high, n, i, j),
+                            most == -INFINITY ? -1e38f : -most
+                        );
+                    }
+                }
+            }
+        } else if (c.p.weights.masked) {  // what a map makes of the mask before
             const uint32_t wide = (c.keys + 31) / 32;
             const uint32_t rows = c.kind == Call::kFull ? c.queries : 32;
             const uint32_t high = (rows + 31) / 32;
@@ -402,6 +409,7 @@ namespace {
                 for (uint32_t i = 0; i < c.queries; ++i) {
                     std::vector<double> scores(c.keys), row(c.value);
                     double top = -INFINITY, sum = 0;
+                    const float less = c.kind == Call::kOwn ? c.largest(b, h, i) : 0;
                     for (uint32_t j = 0; j < c.keys; ++j) {
                         for (uint32_t d = 0; d < c.width; ++d) {
                             scores[j] += (
@@ -409,7 +417,11 @@ namespace {
                                 read16(c.k.at(b, h / c.share, j, d))
                             );
                         }
-                        scores[j] = c.seen(b, i, j) ? scores[j] * c.scale : -INFINITY;
+                        scores[j] = (
+                            c.seen(b, i, j)
+                                ? scores[j] * c.scale + c.added(b, h, i, j) - less
+                                : -INFINITY
+                        );
                         top = std::max(top, scores[j]);
                     }
                     for (uint32_t j = 0; j < c.keys && top > -INFINITY; ++j) {
@@ -447,126 +459,10 @@ namespace {
         return most;
     }
 
-    uint8_t* place(uint64_t at) {
-        return (
-            at & grid::kDram
-                ? g_card.bank[at >> 32 & 7] + uint32_t(at)
-                : reinterpret_cast<uint8_t*>(uintptr_t(at))
-        );
-    }
-
-    // Which transfer of a mover lands next: reads in any order, a core's own zeros
-    // mostly last; writes in their own, but a wake has a command buffer of its own and
-    // often overtakes the writes given before it.
-    size_t lands_next(
-        const std::deque<grid::Transfer>& list, bool read, std::mt19937& random
-    ) {
-        const size_t some = std::min<size_t>(8, list.size()), at = random() % some;
-        if (read) {
-            const bool zeros = (list[at].from & grid::kDram) == 0;
-            return zeros && random() % 8 != 0 ? list.size() : at;
-        }
-        for (size_t i = 0; i < some && random() % 4 != 0; ++i) {
-            if (list[i].bytes == 0) {
-                return i;
-            }
-        }
-        return 0;
-    }
-
-    // Lets the cores' transfers land.
-    void land(
-        grid::Core* cores, uint32_t count, std::atomic<bool>& over, uint32_t seed
-    ) {
-        std::mt19937 random(seed);
-        const uint32_t slow = seed / 2 % count;  // its transfers land late
-        while (!over) {
-            bool any = false;
-            for (uint32_t i = 0; i < 2 * count; ++i) {
-                grid::Noc& noc = cores[i / 2].noc[i % 2];
-                if (noc.open == 0 || random() % (i / 2 == slow ? 32 : 4) == 0) {
-                    continue;
-                }
-                std::unique_lock held(noc.lock, std::try_to_lock);
-                if (!held) {
-                    continue;
-                }
-                for (uint32_t some = random() % 16; some != 0; --some) {
-                    const bool read = random() % 2;
-                    auto& list = read ? noc.reads : noc.writes;
-                    if (list.empty()) {
-                        continue;
-                    }
-                    const size_t at = lands_next(list, read, random);
-                    if (at == list.size()) {
-                        continue;
-                    }
-                    const grid::Transfer now = list[at];
-                    if (now.bytes == 0) {
-                        reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))
-                            ->fetch_add(now.by);
-                    } else {
-                        std::memcpy(place(now.to), place(now.from), now.bytes);
-                        std::atomic_thread_fence(std::memory_order_seq_cst);
-                    }
-                    list.erase(list.begin() + at);
-                    --(read ? noc.reading : noc.writing)[now.id];
-                    --noc.open;
-                    any = true;
-                }
-            }
-            if (!any) {
-                usleep(random() % 30);
-            }
-        }
-    }
 }  // namespace
 
 int main(int count, char** given) {
-    for (auto& bank : g_card.bank) {
-        bank = (
-            static_cast<uint8_t*>(mmap(
-                nullptr,
-                kBankBytes,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
-                -1,
-                0
-            ))
-        );
-    }
-    g_card.bank_bytes = kBankBytes;
-    if (mmap(
-        reinterpret_cast<void*>(uintptr_t(grid::kL1)),
-        size_t(kMost) * grid::kL1Bytes,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
-        -1,
-        0
-    ) == MAP_FAILED) {
-        return std::puts("no memory at L1's address"), 77;
-    }
-    signal(SIGSEGV, [](int) {
-        const char said[] = "a CPU reads where nothing lies\n";
-        static_cast<void>(!write(1, said, sizeof said - 1));
-        _exit(1);
-    });
-    const std::filesystem::path folder = given[6];
-    for (uint32_t core = 0; core < kMost; ++core) {
-        for (uint32_t cpu = 0; cpu < 5; ++cpu) {
-            const auto copy = (
-                folder / (std::to_string(core) + "_" + std::to_string(cpu))
-            );
-            std::filesystem::copy_file(
-                given[1 + cpu], copy, std::filesystem::copy_options::overwrite_existing
-            );
-            void* library = dlopen(copy.c_str(), RTLD_NOW | RTLD_LOCAL);
-            if (library == nullptr) {
-                return std::puts(dlerror()), 2;
-            }
-            g_cpus[core][cpu] = reinterpret_cast<CpuRuns>(dlsym(library, "cpu_runs"));
-        }
-    }
+    prepare(given);
     const int trials = std::atoi(given[7]);
     const uint32_t first = count > 8 ? std::atoi(given[8]) : 0;
     uint32_t chains = 0, trees = 0, calls = 0;
@@ -648,36 +544,7 @@ int main(int count, char** given) {
                 );
             }
         }
-        for (auto& ended : g_card.ended) {
-            ended = 0;
-        }
-        std::atomic<bool> over = false;
-        std::vector<std::thread> nocs, cpus;
-        for (uint32_t i = 0; i < 2; ++i) {
-            nocs.emplace_back(
-                land, grid_cores.get(), cores, std::ref(over), (first + trial) * 2 + i
-            );
-        }
-        for (uint32_t core = 0; core < cores; ++core) {
-            for (uint32_t cpu = 0; cpu < 5; ++cpu) {
-                cpus.emplace_back(
-                    g_cpus[core][cpu],
-                    &grid_cores[core],
-                    &g_card,
-                    core,
-                    grid::kL1 + core * grid::kL1Bytes,
-                    blocks[core].data(),
-                    blocks[core].size()
-                );
-            }
-        }
-        for (std::thread& cpu : cpus) {
-            cpu.join();
-        }
-        over = true;
-        for (std::thread& noc : nocs) {
-            noc.join();
-        }
+        run_all(grid_cores.get(), cores, blocks, first + trial);
         for (const Call& c : all) {
             const double off = worst(c);
             std::printf("off by %.4f\n", off);

@@ -91,7 +91,21 @@ int main() {
         return View::whole(store(kBf16, {kImages, kHeads, kTokens, kWidth / kHeads}));
     };
     plan_attention_backward(
-        g, q, k, v, y, lse, scale, {}, kHiFi3, whole(), whole(), whole(), card, commands
+        g,
+        q,
+        k,
+        v,
+        y,
+        lse,
+        scale,
+        {},
+        kHiFi3,
+        whole(),
+        whole(),
+        whole(),
+        nullptr,
+        card,
+        commands
     );
     for (const Command& command : commands) {
         if (command.kernel == Kernel::attention_backward) {

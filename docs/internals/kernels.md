@@ -1152,8 +1152,11 @@ of the sum as the formula has it. In a query that sees no key it is 1e30.
   Every tile is cleared past its operand's end: its padding may be infinite.
 - Causal: a row's keys end at its diagonal tile, whose later keys get -1e30. The rest is not
   computed.
-- A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
-  largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
+- A mask is added less each row's largest value and over the scale; -1e30 where a key is hidden (1e28 below the
+  largest too). One that several heads or batches share, or a bool, is laid so in tiles first: bf16 of a bool one, fp32
+  of one that is added. One that has a value for every score is read once, so nothing is laid: the kernel reads the
+  mask's own tiles, and the negative of each row's largest value, made before (`HeadPages::rise`), and the vector unit
+  puts them together (`vec::lay_mask`). Where such a mask does not lie in whole tiles it is copied into them. A mask's
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0 and no gradient, as torch's CPU does (2.15, with a bool and with a -inf mask); one whose keys all have the same finite value, however low, gives their softmax.
 - A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
@@ -1163,6 +1166,12 @@ of the sum as the formula has it. In a query that sees no key it is 1e30.
   eight tiles of 0 and -1e30. A row of any other values becomes one tile a tile of keys, made by the
   movers. A bool mask reaches the kernel as bool. The gradients read it the same way, and both allow
   `is_causal` beside it.
+- A mask that learns: its gradient is that of the scores, which both forms of the backward hold in L1, over the scale.
+  Where it is asked for (`PairWork::learns`) the command writes those tiles too, bf16 [B, H, Sq, Sk], in the long form
+  the one that goes by keys; the bridge sums them over what the mask was broadcast over. Nobody else pays for it. The
+  sum of a row's gradients is 0, so the gradient of a mask with one value a row is rounding alone.
+- `tests/kernels/test_backward.py` runs the gradients' own code, planner, movers and compute, for random calls on a whole
+  grid of cores on the host; `test_grid.py` the same of the output.
 - Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
   `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
   they say so before it meets v. The sum of P is taken before. The backward draws the same tile

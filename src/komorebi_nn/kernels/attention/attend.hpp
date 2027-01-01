@@ -607,6 +607,19 @@ namespace nn {
             }
         }
 
+        // A mask as the call has it, its tiles for the step at `at`, made what the
+        // scores take.
+        __attribute__((noinline, noclone)) void load_given(
+            uint32_t row, uint32_t at, uint32_t count
+        ) {
+            const uint32_t type = w_.mask.type, each = tile_bytes(type);
+            begin_masks(type);
+            load_tiles(type, masks_ + (run_.count * tiles_ + row) * each, 1, 3);
+            load_tiles(type, masks_ + (row * tiles_ + at) * each, count, 0);
+            end_masks(type);
+            lay_masks(count, 3, w_.per);
+        }
+
         // The row's scores for `count` key tiles from the block's `at`, its state, and
         // the powers in L1. Math's part is the scores; the vector row is pack's.
         bool score(const RowPart& part, uint32_t at, uint32_t count) {
@@ -619,12 +632,16 @@ namespace nn {
                 (w_.causal && hidden_head_ != 0 && place(row) == range_.first)
             );
             tile_regs_acquire_math_clear();
+            const bool lays = range_.general && w_.per != 0;
+            if (lays) {  // before the state, whose tile it takes
+                load_given(row, at, count);
+            }
             if (!short_ && step != 0) {  // the first step makes its own state
                 begin_wide();
                 load_wide(state(part.row, step + kStates - 1), 3);
                 end_wide();
             }
-            if (range_.general) {
+            if (range_.general && !lays) {
                 const uint8_t type = w_.lengths ? uint8_t(kFp32) : w_.mask.type;
                 const uint32_t line = w_.lengths ? 0 : w_.mask_rows(row + 1) - 1;
                 load_masks(

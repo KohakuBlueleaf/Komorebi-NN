@@ -359,15 +359,17 @@ namespace knn {
             const AttentionCall& how,
             bool with_lse
         );
-        // The gradients of q, k and v.
-        std::array<Input, 3> attention_backward(
+        // The gradients of q, k and v, and with `learns` that of the scores over
+        // `scale` (Device::attention_backward's dscores).
+        std::array<Input, 4> attention_backward(
             const Input& grad,
             const Input& q,
             const Input& k,
             const Input& v,
             const Input& out,
             const Input& lse,
-            const AttentionCall& how
+            const AttentionCall& how,
+            bool learns = false
         );
         // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
         // output's spatial sizes. places: whether the second is asked for; else null.

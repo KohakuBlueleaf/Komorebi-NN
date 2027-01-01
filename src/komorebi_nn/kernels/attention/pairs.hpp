@@ -98,7 +98,7 @@ namespace nn {
             unpack_wide(false);
         }
 
-        // AttentionUnit's load_last and load_masks, of these.
+        // AttentionUnit's load_last and load_masks of one tile, of these.
         void load_last(uint32_t which, uint32_t masks, uint32_t to) {
             if (which != kLastKeys) {
                 read_at(right_, masks + which * kBf16Tile);
@@ -107,8 +107,8 @@ namespace nn {
             }
         }
 
-        __attribute__((noipa)) void load_masks(
-            uint32_t type, uint32_t from, uint32_t count
+        __attribute__((noipa)) void load_mask(
+            uint32_t type, uint32_t from, uint32_t to
         ) {
             const bool wide = type == kFp32;
             const uint32_t buffer = wide ? wide_ : right_;
@@ -117,10 +117,7 @@ namespace nn {
             }
             unpack_init(buffer);
             read_at(buffer, from);
-#pragma GCC unroll 1
-            for (uint32_t i = 0; i < count; ++i) {
-                copy_tile(buffer, i, i);
-            }
+            copy_tile(buffer, 0, to);
             if (wide) {
                 unpack_wide(false);
             }
@@ -277,7 +274,7 @@ namespace nn {
             const bool later = w_.causal && tile == rows_.at(row);
             if (range_.general) {
                 const uint32_t at = (later ? keys_.count : 0) + key;
-                load_masks(kFp32, masks_ + at * 4096, 1);
+                load_mask(kFp32, masks_ + at * 4096, 0);
                 return true;
             }
             const bool last = tile + 1 == range_.first + range_.tiles;
@@ -376,12 +373,14 @@ namespace nn {
                 );
                 load_last(last, arena_ + p_.at_mask, 0);
                 if (w_.masked) {
+                    const uint32_t type = w_.mask.type, each = tile_bytes(type);
                     const uint32_t line = w_.mask_rows(row + 1) - 1;
-                    load_masks(
-                        w_.mask.type,
-                        masks_ + (line * keys_.count + key) * tile_bytes(w_.mask.type),
-                        1
-                    );
+                    load_mask(type, masks_ + (line * keys_.count + key) * each, 0);
+                    if (w_.per != 0) {
+                        const uint32_t rise = rows_.count * keys_.count + row;
+                        load_mask(type, masks_ + rise * each, 2);
+                        lay_masks(1, 2, w_.per);
+                    }
                 }
                 copied = last != kLastKeys || w_.masked;
             }

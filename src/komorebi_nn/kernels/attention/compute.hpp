@@ -169,19 +169,40 @@ namespace nn {
 
         // `count` tiles of a mask of either type; unpack's format is bf16's.
         void load_masks(uint32_t type, uint32_t from, uint32_t count) {
-            const bool wide = type == kFp32;
-            const uint32_t buffer = wide ? wide_ : right_;
-            if (wide) {
-                reconfig_data_format_srca(right_, wide_);
+            begin_masks(type);
+            load_tiles(type, from, count, 0);
+            end_masks(type);
+        }
+
+        void begin_masks(uint32_t type) {
+            type == kFp32 ? begin_wide() : begin_narrow();
+        }
+
+        void end_masks(uint32_t type) {
+            if (type == kFp32) {
+                end_wide();
             }
-            copy_init(buffer);
+        }
+
+        // Between those two, into Dst from tile `to` on.
+        __attribute__((noinline, noclone)) void load_tiles(
+            uint32_t type, uint32_t from, uint32_t count, uint32_t to
+        ) {
+            const uint32_t buffer = type == kFp32 ? wide_ : right_;
             read_at(buffer, from);
+#pragma GCC unroll 1
             for (uint32_t i = 0; i < count; ++i) {
-                copy_tile(buffer, i, i);
+                copy_tile(buffer, i, to + i);
             }
-            if (wide) {
-                reconfig_data_format_srca(wide_, right_);
-            }
+        }
+
+        // Dst's first `count` tiles, a mask's, made what the scores take, tile `rise`
+        // beside them (Weights).
+        void lay_masks(uint32_t count, uint32_t rise, uint32_t per) {
+            math_begin();
+            MATH((vec::lay_mask(count, rise, per)));
+            math_end();
+            MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
         }
 
         // Pack's vector unit once the packer has read what it is to change.
@@ -194,6 +215,10 @@ namespace nn {
         __attribute__((noinline, noclone)) void begin_wide() {
             reconfig_data_format_srca(right_, wide_);
             copy_init(wide_);
+        }
+
+        __attribute__((noinline, noclone)) void begin_narrow() {
+            copy_init(right_);
         }
 
         __attribute__((noinline, noclone)) void end_wide() {
