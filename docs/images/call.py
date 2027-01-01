@@ -11,16 +11,13 @@ from card import (
     FAMILY,
     RIGHT,
     Frag,
-    Svg,
     card_tiles,
     code_rows,
     core_at,
-    key_row,
     lines,
     panel_frame,
-    stack,
     width,
-    write,
+    write_panels,
 )
 
 LEFT = BOX_X + 14
@@ -461,13 +458,16 @@ def panel_scale(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(theme, "What happens to a line of Python: its command, the card, the times")
-    bottom = stack(s, [panel_way, panel_words, panel_card, panel_scale])
-    end = key_row(
-        s,
-        bottom + 2,
+FIGURES = {
+    "call-way": (panel_way, "How a line of Python becomes one command", ()),
+    "call-words": (
+        panel_words,
+        "The command: 106 words, of which 20 differ for another batch",
+        (),
+    ),
+    "call-card": (
+        panel_card,
+        "The card takes the command from X280 1 to 120 cores",
         [
             ("group", "the command's cores"),
             ("dram", "DRAM bank"),
@@ -477,16 +477,10 @@ def draw(theme):
             ("off", "fused off, or a router only"),
             ("panel", "one multicast"),
         ],
-        [
-            (
-                "One P150A at 1,350 MHz. Times of the call are medians in a recorded"
-                " training step; those of the queue are a"
-            ),
-            "call of one core that does nothing.",
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+    "call-scale": (panel_scale, "What each part of a call takes, on one scale", ()),
+}
 
 
 if __name__ == "__main__":
-    write("call", draw)
+    write_panels(FIGURES)

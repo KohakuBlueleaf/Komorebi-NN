@@ -12,7 +12,15 @@ import argparse
 import math
 
 import measured
-from card import BOX_X, REPO, RIGHT, Svg, code_rows, lines, panel_frame, stack, write
+from card import (
+    BOX_X,
+    REPO,
+    RIGHT,
+    code_rows,
+    lines,
+    panel_frame,
+    write_panels,
+)
 from draw import picture
 from results import number, table
 
@@ -243,13 +251,20 @@ def panel_picture(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(theme, "Four checks: every operator, one call, a training, a picture")
-    bottom = stack(s, [panel_samples, panel_errors, panel_training, panel_picture])
-    said = "One P150A in bf16 unless it says otherwise; two cards where it says so."
-    s.text(BOX_X + 4, bottom + 14, said, 12, s.c["mute"])
-    return s.finish(int(bottom + 26))
+FIGURES = {
+    "right-samples": (
+        panel_samples,
+        "Torch's samples of every operator on the cards",
+        (),
+    ),
+    "right-errors": (panel_errors, "The error of single calls against float64", ()),
+    "right-training": (
+        panel_training,
+        "A training on one card, on two and on a V100",
+        (),
+    ),
+    "right-picture": (panel_picture, "One SDXL picture drawn four times", ()),
+}
 
 
 def make_sheet(files):
@@ -281,4 +296,4 @@ if __name__ == "__main__":
     given = parser.parse_args().pictures
     if given:
         make_sheet(given)
-    write("right", draw)
+    write_panels(FIGURES)

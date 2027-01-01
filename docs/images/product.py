@@ -9,16 +9,13 @@ from card import (
     BOX_X,
     RIGHT,
     Frag,
-    Svg,
     card_tiles,
     code_rows,
     core_at,
     dram_name,
-    key_row,
     lines,
     panel_frame,
-    stack,
-    write,
+    write_panels,
 )
 
 LEFT = BOX_X + 14
@@ -522,12 +519,7 @@ def panel_plot(s, y):
         # its number beside it: the two longest lie close together
         px, py = px + (15 if k == 4 else -15), py - (4 if k == 4 else 8)
         s.add(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{c[hue][0]}"/>', 2)
-        s.add(
-            f'<text x="{px:.1f}" y="{py + 4:.1f}" font-size="11.5" font-weight="700"'
-            ' font-family="sans-serif" text-anchor="middle"'
-            f' fill="{c["ink"]}">{k + 1}</text>',
-            2,
-        )
+        s.write(px, py + 4, str(k + 1), 12, c["ink"], True, False, "middle", 2)
         ry = y + 72 + 36 * k
         s.rect(table, ry - 12, 17, 17, c[hue][0], rx=8.5)
         s.text(table + 8.5, ry + 1, str(k + 1), 11.5, c["ink"], True, anchor="middle")
@@ -549,15 +541,11 @@ def panel_plot(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(
-        theme, "One kernel for products and convolutions, on the card and in a core"
-    )
-    bottom = stack(s, [panel_form, panel_grid, panel_core, panel_plot])
-    end = key_row(
-        s,
-        bottom + 2,
+FIGURES = {
+    "product-form": (panel_form, "A matrix product and convolutions in one form", ()),
+    "product-grid": (
+        panel_grid,
+        "The planner cuts the cores of a card into cells",
         [
             ("y", "read from DRAM"),
             ("l", "a's chunk, cast along its row"),
@@ -566,15 +554,15 @@ def draw(theme):
             ("group", "a cell's cores"),
             ("dram", "DRAM bank"),
         ],
-        [
-            (
-                "The cut, the banks and the memory are the planner's for self.qkv(x) in"
-                " examples/diffusion.py (docs/measure/words.cpp)."
-            ),
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+    "product-core": (panel_core, "Two movers and a matrix unit in one core", ()),
+    "product-speed": (
+        panel_plot,
+        "How near products and convolutions come to the matrix units alone",
+        (),
+    ),
+}
 
 
 if __name__ == "__main__":
-    write("product", draw)
+    write_panels(FIGURES)

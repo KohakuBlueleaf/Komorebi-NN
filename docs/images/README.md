@@ -1,0 +1,11 @@
+# The figures
+
+A figure is made by its script, in light and in dark: `python docs/images/call.py` writes every `call-*.svg` here.
+Colours, families and letters are in [draw.py](draw.py); the card, panels, arrows and keys in [card.py](card.py); the
+numbers in [measured.py](measured.py), which [the measuring scripts](../measure) fill.
+
+The scripts need `pip install fonttools` and two fonts, both under the SIL Open Font License:
+[Inter](https://github.com/rsms/inter) (`Inter-Medium.otf`, `Inter-Bold.otf`) and
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (`JetBrainsMono-Regular.ttf`, `JetBrainsMono-Bold.ttf`).
+They are looked for in the system's font folders and in those of `FIGURE_FONTS`. Letters are drawn as outlines, so a
+reader needs neither.

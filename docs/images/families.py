@@ -7,16 +7,12 @@ from card import (
     BOX_X,
     FAMILY,
     RIGHT,
-    SANS,
     Frag,
-    Svg,
     card_tiles,
     core_at,
-    key_row,
     panel_frame,
-    stack,
     width,
-    write,
+    write_panels,
 )
 
 LEFT = BOX_X + 14
@@ -90,12 +86,7 @@ def cell(s, name, x, y, w, h):
             s.line(x + b, y + top, x + end, y + max(0, a - w), c["line"], 1, head=False)
         s.rect(x + 6, y + 6, w - 12, 60, c["bg"], layer=2)
         for k, line in enumerate((f"{title} {count}", *some)):
-            s.add(
-                f'<text x="{x + 12:.1f}" y="{y + 22 + 17 * k:.1f}" font-size="12" '
-                f'font-family="{SANS}" fill="{ink}" '
-                f'font-weight="{400 if k else 600}">{line}</text>',
-                2,
-            )
+            s.write(x + 12, y + 22 + 17 * k, line, 12, ink, not k, False, "start", 2)
         return
     if width(f"{title} {count}", 12, True) + 12 > w:
         s.text(x + 5, y + 16, title, 11, ink, True)
@@ -335,29 +326,24 @@ def panel_cores(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(
-        theme, "Torch's operators by kernel family, and how each family's cores work"
-    )
-    bottom = stack(s, [panel_table, panel_cores])
-    end = key_row(
-        s,
-        bottom + 2,
+FIGURES = {
+    "families-table": (
+        panel_table,
+        "Torch's own table of operators by kernel family",
+        (),
+    ),
+    "families-cores": (
+        panel_cores,
+        "How each family's cores work",
         [
             ("y", "read from DRAM"),
             ("b", "a part to the core that adds it, by DRAM"),
             ("p", "over the links"),
             ("dram", "DRAM bank"),
         ],
-        [
-            "The lit cores are the planner's for the call named"
-            " (docs/measure/plans.cpp); products and attention have figures of their"
-            " own."
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+}
 
 
 if __name__ == "__main__":
-    write("families", draw)
+    write_panels(FIGURES)

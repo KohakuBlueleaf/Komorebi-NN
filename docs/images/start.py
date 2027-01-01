@@ -3,7 +3,15 @@ that name the device, the pictures it draws while it learns, where its time goes
 python docs/images/start.py"""
 
 import measured
-from card import BOX_X, RIGHT, Svg, code_rows, lines, panel_frame, stack, width, write
+from card import (
+    BOX_X,
+    RIGHT,
+    code_rows,
+    lines,
+    panel_frame,
+    width,
+    write_panels,
+)
 from draw import picture
 
 LEFT = BOX_X + 14
@@ -99,12 +107,24 @@ def panel_time(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(theme, "examples/diffusion.py on one card, from its start to its end")
-    bottom = stack(s, [panel_lines, panel_pictures, panel_time])
-    return s.finish(int(bottom + 4))
+FIGURES = {
+    "start-lines": (
+        panel_lines,
+        "The lines of examples/diffusion.py that name the device",
+        (),
+    ),
+    "start-pictures": (
+        panel_pictures,
+        "Noise becomes pictures over 400 steps of training",
+        (),
+    ),
+    "start-time": (
+        panel_time,
+        "The whole run of examples/diffusion.py in one minute",
+        (),
+    ),
+}
 
 
 if __name__ == "__main__":
-    write("start", draw)
+    write_panels(FIGURES)

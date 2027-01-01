@@ -340,8 +340,9 @@ def batch(theme):
         """A label that keeps the lines behind it away from its figures."""
         s.text(x, y, text, 10.5, ink, anchor="middle")
         s.layers[1][-1] = s.layers[1][-1].replace(
-            "<text ",
-            f'<text stroke="{s.c["box"]}" stroke-width="3" paint-order="stroke" ',
+            "<g ",
+            f'<g stroke="{s.c["box"]}" stroke-width="700" stroke-linejoin="round" '
+            'paint-order="stroke" ',
         )
 
     s = Svg(theme, "Training throughput while the batch grows")

@@ -7,16 +7,13 @@ from card import (
     BOX_X,
     RIGHT,
     Frag,
-    Svg,
     card_tiles,
     code_rows,
     core_at,
     dram_name,
-    key_row,
     lines,
     panel_frame,
-    stack,
-    write,
+    write_panels,
 )
 
 LEFT = BOX_X + 14
@@ -181,9 +178,9 @@ def tiles(s, x, y, names, hue, shade=1, side=44):
 def panel_registers(s, y):
     """Three key tiles and one row on their way through the registers."""
     c = s.c
-    height = 352
+    height = 316
     said = "softmax without the matrix: a score lives in the registers only"
-    panel_frame(s, y, height, said, "attention/compute.hpp", S)
+    panel_frame(s, y, height, said, "attention/attend.hpp", S)
     # the registers
     top = y + 40
     s.rect(LEFT, top, 420, 104, "none", c[S][0], rx=6, sw=1.6, dash="5 3")
@@ -216,33 +213,25 @@ def panel_registers(s, y):
         y + 160,
         S,
         lines(
-            KERNEL + "compute.hpp",
-            ("for (uint32_t at = 0; at < keys.count; at += kStep) {", False),
-            None,
+            KERNEL + "attend.hpp",
             (
-                "    for (uint32_t row = 0; row < rows; row += 2) {",
-                True,
-                "two rows in turn",
-                "math scores one, pack does the other",
-            ),
-            None,
-            (
-                "            end = seen(i) < end ? seen(i) : end;",
+                "const uint32_t seen = keys.seen(run_.first + run_.count);",
                 True,
                 "causal",
-                "a row's keys end at its diagonal tile",
+                "keys end at the diagonal",
             ),
             None,
+            ("for (uint32_t at = low_; at < part.end; at = next_step(at), …", False),
             (
-                "const bool rescaled = keys.step != 0 && moved(keys);",
+                "    const bool moves = !short_ && step != 0 && moved(part.row, …",
                 True,
                 "t moved",
-                "the sums are scaled by 2^(old t − new t)",
+                "the sums are scaled",
             ),
         ),
         limit=END,
     )
-    ay = y + 314
+    ay = y + 278
     stored = PLAN["heads"] * 256 * 256 * 2
     s.text(LEFT, ay, "all scores of this call, had they been stored", 12, c["mute"])
     s.text(END, ay, f"{stored / 1e6:.0f} MB in DRAM", 12, None, True, anchor="end")
@@ -317,10 +306,9 @@ def panel_backward(s, y):
         lines(
             KERNEL + "backward.hpp",
             (
-                "ok = weigh() && settled() && center();",
+                "ok = ok && weigh() && settled() && center();",
                 True,
                 "P and D",
-                "a block of pairs",
             ),
             None,
             ("    add_rows();", False, "dq"),
@@ -415,26 +403,42 @@ def micro(us):
     return f"{us:.0f} µs" if us < 1000 else f"{us / 1000:.3g} ms"
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(theme, "One kernel for an attention and one for its gradients")
-    bottom = stack(s, [panel_rows, panel_registers, panel_backward, panel_times])
-    end = key_row(
-        s,
-        bottom + 2,
+FIGURES = {
+    "attention-rows": (
+        panel_rows,
+        "How the rows of queries of an attention are dealt to the cores",
         [
             (Q, "queries, read by their core"),
-            (KV, "a block of keys and values, read by one, cast to both"),
+            (KV, "keys and values, read by one, cast to both"),
+        ],
+    ),
+    "attention-registers": (
+        panel_registers,
+        "Scores made, used and forgotten in the registers",
+        [
+            (Q, "queries"),
+            (KV, "keys and values"),
+            (S, "scores"),
+            ("b", "added up in fp32"),
+        ],
+    ),
+    "attention-backward": (
+        panel_backward,
+        "The gradients of an attention in one kernel",
+        [
+            (Q, "queries"),
+            (KV, "keys and values"),
             (S, "scores and what they give"),
             ("b", "added up in fp32"),
         ],
-        [
-            "The strips, the rows and the memory are the planner's for this call"
-            " (docs/measure/plans.cpp).",
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+    "attention-times": (
+        panel_times,
+        "The time of an attention as one kernel and as three calls",
+        (),
+    ),
+}
 
 
 if __name__ == "__main__":
-    write("attention", draw)
+    write_panels(FIGURES)

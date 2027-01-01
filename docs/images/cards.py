@@ -7,16 +7,13 @@ from card import (
     BOX_X,
     RIGHT,
     Frag,
-    Svg,
     card_tiles,
     code_rows,
     core_at,
-    key_row,
     lines,
     panel_frame,
-    stack,
     width,
-    write,
+    write_panels,
 )
 
 LEFT = BOX_X + 14
@@ -344,21 +341,26 @@ def panel_gain(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(theme, "Two cards as one device: a batch split, gradients summed")
-    bottom = stack(s, [panel_two, panel_sum, panel_crossing, panel_parts, panel_gain])
-    end = key_row(
-        s,
-        bottom + 2,
+FIGURES = {
+    "cards-two": (
+        panel_two,
+        "Two cards as one device: a batch split, the parameters on both",
         [(LINK, "over the links"), ("group", "a core"), ("dram", "DRAM bank")],
-        [
-            "Two P150A cards on one host, joined by four links. Unless another is"
-            " named, the step is that of examples/diffusion.py.",
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+    "cards-sum": (
+        panel_sum,
+        "Each card adds up half of the gradients and gives it back",
+        (),
+    ),
+    "cards-crossing": (panel_crossing, "What crosses between the cards in a step", ()),
+    "cards-parts": (
+        panel_parts,
+        "Where the time of a step goes on one card and on two",
+        (),
+    ),
+    "cards-gain": (panel_gain, "How much faster two cards are than one", ()),
+}
 
 
 if __name__ == "__main__":
-    write("cards", draw)
+    write_panels(FIGURES)

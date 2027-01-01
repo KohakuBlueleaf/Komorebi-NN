@@ -1,113 +1,19 @@
 """The card as Komorebi's own figures draw it, and the panels, code rows and keys around
-it. Taken from docs/images/patterns.py and islands.py of
-https://github.com/KohakuBlueleaf/Komorebi (the same author and licence); besides, three
-hues for what is no kernel family, code found by its text, a page of any width and the
-writing of the files. Needs Pillow; Noto Sans, if installed, measures the labels."""
+it. The grid is taken from docs/images/patterns.py and islands.py of
+https://github.com/KohakuBlueleaf/Komorebi (the same author and licence); colours and
+letters are draw.py's."""
 
+import math
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from draw import REPO, code
-from PIL import ImageFont
+from draw import FAMILY, REPO, THEMES, code, face, outline, width
 
-W = 830
-BOX_X, BOX_W = 16, 798
+W = 802
+BOX_X, BOX_W = 2, 798
 LIMIT = BOX_X + BOX_W - 6
 RIGHT = BOX_X + BOX_W
 ROW = 19  # a line of code
-
-THEMES = {
-    "light": {
-        "bg": "#ffffff",
-        "fg": "#1f2328",
-        "mute": "#59636e",
-        "box": "#f6f8fa",
-        "line": "#d1d9e0",
-        "cell": "#eaeef2",
-        "dram": "#d5dde6",
-        "rule": "#818b98",
-        "ink": "#ffffff",
-        "a": ("#bc4c00", "#ffc999", "#fff1e5"),
-        "b": ("#1b7c83", "#a6e0e3", "#dff5f5"),
-        "m": ("#8250df", "#d8c5fb", "#f1e8ff"),
-        "w": ("#0969da", "#a5d4ff", "#ddf4ff"),
-        "r": ("#1a7f37", "#a6e3b5", "#dafbe1"),
-        "p": ("#bf3989", "#f7c0de", "#ffeff7"),
-        "y": ("#9a6700", "#ffe27a", "#fff8c5"),
-        "ys": ("#9a6700", "#fff8c5", "#fff8c5"),
-        "g": ("#818b98", "#eaeef2", "#f6f8fa"),
-        "k": ("#32383f", "#afb8c1", "#eaeef2"),
-        "l": ("#6b7f00", "#dbe88f", "#f4f8d9"),
-        "e": ("#c4173a", "#ffc1cc", "#ffebee"),
-    },
-    "dark": {
-        "bg": "#0d1117",
-        "fg": "#e6edf3",
-        "mute": "#9198a1",
-        "box": "#161b22",
-        "line": "#3d444d",
-        "cell": "#21262d",
-        "dram": "#2d3540",
-        "rule": "#6e7681",
-        "ink": "#0d1117",
-        "a": ("#f0883e", "#6b3a14", "#2d1a0c"),
-        "b": ("#39c5cf", "#14555a", "#0b2f33"),
-        "m": ("#a371f7", "#4a2f85", "#2a1a4d"),
-        "w": ("#4493f8", "#1d4b99", "#0c2d6b"),
-        "r": ("#3fb950", "#1b5e2e", "#0f2d1a"),
-        "p": ("#db61a2", "#7a2a57", "#3a1229"),
-        "y": ("#d29922", "#6b4e0a", "#3a2d0a"),
-        "ys": ("#d29922", "#3a2d0a", "#3a2d0a"),
-        "g": ("#6e7681", "#21262d", "#161b22"),
-        "k": ("#cdd5dd", "#5f6973", "#21262d"),
-        "l": ("#b3cc3c", "#525f12", "#272d0b"),
-        "e": ("#ff6b81", "#7d1f32", "#3a0f19"),
-    },
-}
-
-SANS = "-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
-
-MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace"
-
-MONO_WIDTH = 0.602  # of the font size: DejaVu Sans Mono and Menlo
-
-_FONTS = {}
-
-# A kernel family's hue, the same in every figure.
-FAMILY = {
-    "product": "a",
-    "attention": "m",
-    "map": "w",
-    "normalize": "r",
-    "reduce": "b",
-    "move": "y",
-    "exchange": "p",
-    "scatter": "g",
-}
-
-
-def font(bold):
-    """Noto Sans, found by name in the system's font folders; None when it is not
-    installed."""
-    if bold not in _FONTS:
-        name = "NotoSans-Bold.ttf" if bold else "NotoSans-Regular.ttf"
-        try:
-            _FONTS[bold] = ImageFont.truetype(name, 100)
-        except OSError:
-            _FONTS[bold] = None
-    return _FONTS[bold]
-
-
-def width(text, size=12, bold=False, mono=False):
-    """Width of a text in pixels, a few per cent generous for other fonts. The
-    positions of the labels after a text follow from it."""
-    if mono:
-        return MONO_WIDTH * size * len(text)
-    face = font(bold)
-    if face is None:
-        return (0.6 if bold else 0.56) * size * len(text)
-    return face.getlength(text) * size / 100 * 1.03
-
 
 # The tile grid of the P150A in NoC0 coordinates.
 DRAM_BANK = {
@@ -142,6 +48,24 @@ def dram_name(col, row):
     return DRAM_BANK[col].split()[row]
 
 
+HEAD = 9  # an arrowhead's side
+
+
+def bent(points, most=8):
+    """A path through the points with its corners rounded."""
+    out = [f"M{points[0][0]:.1f},{points[0][1]:.1f}"]
+    for a, b, c in zip(points, points[1:], points[2:], strict=False):
+        ends = []
+        for other in (a, c):
+            long = math.dist(b, other)
+            part = min(most, long / 2) / long if long else 0
+            ends.append([p + (q - p) * part for p, q in zip(b, other, strict=True)])
+        (x1, y1), (x2, y2) = ends
+        out.append(f"L{x1:.1f},{y1:.1f} Q{b[0]:.1f},{b[1]:.1f} {x2:.1f},{y2:.1f}")
+    out.append(f"L{points[-1][0]:.1f},{points[-1][1]:.1f}")
+    return " ".join(out)
+
+
 class Svg:
     """A page in three layers: boxes, then tiles and text, then arrows and chips."""
 
@@ -150,6 +74,7 @@ class Svg:
         self.title = title
         self.markers = markers  # the arrowheads this figure uses
         self.layers = [[], [], []]  # panel boxes, tiles and text, arrows and chips
+        self.glyphs = {}  # the outlines of the letters used
         self.geom = []  # what the upper layer draws, to keep tile numbers clear of it
 
     def add(self, text, layer=1):
@@ -159,18 +84,21 @@ class Svg:
     def finish(self, height):
         """The whole page as text."""
         c = self.c
-        defs = "".join(
-            f'<marker id="h{name}" viewBox="0 0 10 10" refX="9" refY="5" '
-            f'markerWidth="5" markerHeight="5" orient="auto-start-reverse">'
-            f'<path d="M0,0 L10,5 L0,10 z" fill="{c[name][0]}"/></marker>'
+        heads = "".join(
+            f'<marker id="h{name}" viewBox="0 0 10 10" refX="8" refY="5" '
+            f'markerWidth="{HEAD}" markerHeight="{HEAD}" markerUnits="userSpaceOnUse" '
+            f'orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="{c[name][0]}" '
+            f'stroke="{c[name][0]}" stroke-width="1.5" stroke-linejoin="round"/></marker>'
             for name in self.markers
+        )
+        glyphs = "".join(
+            f'<path id="{k}" d="{d}"/>' for k, d in self.glyphs.items() if d
         )
         head = (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.width}" '
-            f'height="{height}" '
-            f'viewBox="0 0 {self.width} {height}" role="img">\n'
-            f"<title>{escape(self.title)}</title>\n<defs>{defs}</defs>\n"
-            f'<rect width="{self.width}" height="{height}" fill="{c["bg"]}"/>'
+            f'height="{height:.0f}" '
+            f'viewBox="0 0 {self.width} {height:.0f}" role="img">\n'
+            f"<title>{escape(self.title)}</title>\n<defs>{heads}{glyphs}</defs>"
         )
         body = [line for layer in self.layers for line in layer]
         return "\n".join([head, *body, "</svg>"])
@@ -186,15 +114,25 @@ class Svg:
 
     def text(self, x, y, s, size=12, fill=None, bold=False, mono=False, anchor="start"):
         """A line of text."""
-        family = MONO if mono else SANS
-        weight = ' font-weight="600"' if bold else ""
+        self.write(x, y, s, size, fill, bold, mono, anchor, 1)
+
+    def write(self, x, y, s, size, fill, bold, mono, anchor, layer):
+        """A line of text as outlines, in a layer; a hue's line colour means its ink."""
+        fill = self.c["words"].get(fill, fill or self.c["fg"])
+        x -= {"start": 0, "middle": 0.5, "end": 1}[anchor] * width(s, size, bold, mono)
+        scale = size / face(bold, mono)[2]
         self.add(
-            f'<text x="{x:.1f}" y="{y:.1f}" font-family="{family}" '
-            f'font-size="{size}"{weight} fill="{fill or self.c["fg"]}" '
-            f'text-anchor="{anchor}" xml:space="preserve">{escape(s)}</text>'
+            f'<g transform="translate({x:.1f} {y:.1f}) scale({scale:.5f} {-scale:.5f})" '
+            f'fill="{fill}">{outline(s, bold, mono, self.glyphs)}</g>',
+            layer,
         )
 
-    def line(self, x1, y1, x2, y2, colour, sw=2.2, dash=None, head=True, tail=False):
+    def dot(self, x, y, colour):
+        """Where a line begins."""
+        fill = self.c[colour][0] if colour in self.c else colour
+        self.add(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.8" fill="{fill}"/>', 2)
+
+    def line(self, x1, y1, x2, y2, colour, sw=1.75, dash=None, head=True, tail=False):
         """A straight arrow, or a line without its head."""
         stroke = self.c[colour][0] if colour in self.c else colour
         extra = f' stroke-dasharray="{dash}"' if dash else ""
@@ -207,11 +145,13 @@ class Svg:
             f'stroke="{stroke}" stroke-width="{sw}"{extra}/>',
             2,
         )
+        if head and not tail and abs(x2 - x1) + abs(y2 - y1) > 30:
+            self.dot(x1, y1, colour)
         self.geom.append(
             [(x1 + (x2 - x1) * k / 40, y1 + (y2 - y1) * k / 40) for k in range(41)]
         )
 
-    def curve(self, x1, y1, qx, qy, x2, y2, colour, sw=2.2, dash=None):
+    def curve(self, x1, y1, qx, qy, x2, y2, colour, sw=1.75, dash=None):
         """A bent arrow through one control point."""
         extra = f' stroke-dasharray="{dash}"' if dash else ""
         self.add(
@@ -231,9 +171,11 @@ class Svg:
             )
         self.geom.append(points)
 
-    def poly(self, points, colour, sw=2.2, dash=None, tail=False):
+    def poly(self, points, colour, sw=1.75, dash=None, tail=False):
         """Straight pieces through the points, an arrowhead at the end (and start)."""
-        d = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in points)
+        d = bent(points)
+        if not tail:
+            self.dot(*points[0], colour)
         extra = f' stroke-dasharray="{dash}"' if dash else ""
         extra += f' marker-start="url(#h{colour})"' if tail else ""
         self.add(
@@ -250,12 +192,7 @@ class Svg:
         """A pill: white text on the colour, over an arrow."""
         w = width(s, 12, True) + 12
         self.rect(cx - w / 2, cy - 9, w, 18, self.c[colour][0], rx=9, layer=2)
-        self.add(
-            f'<text x="{cx:.1f}" y="{cy + 4:.1f}" font-family="{SANS}" font-size="12" '
-            f'font-weight="600" fill="{self.c["ink"]}" text-anchor="middle" '
-            f'xml:space="preserve">{escape(s)}</text>',
-            2,
-        )
+        self.write(cx, cy + 4, s, 12, self.c["ink"], True, False, "middle", 2)
         self.geom.append(
             [
                 (cx - w / 2 + dx * w / 10, cy + dy)
@@ -337,7 +274,7 @@ def centre(rect):
     return rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
 
 
-def arrow(s, a, b, colour, dash=None, sw=2.2):
+def arrow(s, a, b, colour, dash=None, sw=1.75):
     """An arrow between two tiles, from edge to edge; returns its two ends."""
     ca, cb = centre(a), centre(b)
     start, end = edge_point(a, cb), edge_point(b, ca)
@@ -421,8 +358,8 @@ def code_rows(s, x, y, colour, rows, limit=LIMIT, box_right=RIGHT):
 def panel_frame(s, y, height, title, examples, colour):
     """A panel's box, its title and, at its right, where its lines are from."""
     c = s.c
-    s.rect(BOX_X, y, BOX_W, height, c["box"], c["line"], layer=0)
-    s.text(BOX_X + 14, y + 22, title, 14, c[colour][0], True)
+    s.rect(BOX_X, y, BOX_W, height, c["box"], c[colour][0], rx=16, sw=1.75, layer=0)
+    s.text(BOX_X + 14, y + 23, title, 15, c[colour][0], True)
     s.text(BOX_X + BOX_W - 14, y + 22, examples, 12, c["mute"], anchor="end")
 
 
@@ -529,7 +466,9 @@ def key_row(s, y, items, note=()):
             "full": (c["y"][0], c["y"][0], None, 1),
             "decide": (c["w"][1], c["w"][0], None, 1),
         }
-        if kind in fills:
+        if kind.startswith("f:"):  # a kernel family
+            s.rect(x, y, 22, 16, c[FAMILY[kind[2:]]][0], rx=5)
+        elif kind in fills:
             fill, stroke, dash, sw = fills[kind]
             s.rect(x, y, 22, 16, fill, stroke, rx=3, sw=sw, dash=dash)
         elif kind == "lands":
@@ -560,6 +499,20 @@ def lines(path, *rows):
         code(path, text.strip())
         out.append(("code", text, *rest))
     return out
+
+
+def write_panels(figures):
+    """Each panel as a figure of its own: {name: (panel, title, key's items)}."""
+    for name, (panel, title, items) in figures.items():
+
+        def draw(theme, panel=panel, title=title, items=items):
+            s = Svg(theme, title)
+            bottom = 2 + panel(s, 2)
+            if items:
+                bottom = key_row(s, bottom + 14, items) - 8
+            return s.finish(bottom + 2)
+
+        write(name, draw)
 
 
 def write(name, draw, folder=REPO / "docs" / "images"):

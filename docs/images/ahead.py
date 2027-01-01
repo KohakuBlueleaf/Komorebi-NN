@@ -8,16 +8,13 @@ from card import (
     FAMILY,
     RIGHT,
     Frag,
-    Svg,
     card_tiles,
     code_rows,
     core_at,
-    key_row,
     lines,
     panel_frame,
-    stack,
     width,
-    write,
+    write_panels,
 )
 from draw import LETTER
 
@@ -371,33 +368,34 @@ def panel_waits(s, y):
     return height
 
 
-def draw(theme):
-    """The figure in one theme."""
-    s = Svg(
-        theme, "A training step in time: Python gives the calls, the card runs them"
-    )
-    bottom = stack(s, [panel_step, panel_spent, panel_calls, panel_waits])
-    c = s.c
-    x, y = BOX_X + 4, bottom + 4
-    for name in ("map", "product", "attention", "normalize", "reduce", "move"):
-        s.rect(x, y, 22, 16, c[FAMILY[name]][0], rx=3)
-        s.text(x + 30, y + 13, name, 12)
-        x += 52 + width(name)
-    end = key_row(
-        s,
-        y + 24,
+SHOWN = ("map", "product", "attention", "normalize", "reduce", "move")
+FIGURES = {
+    "ahead-step": (
+        panel_step,
+        "A training step in time: Python gives the calls, the card runs them",
+        [("f:" + name, name) for name in SHOWN],
+    ),
+    "ahead-spent": (
+        panel_spent,
+        "Where the time of a step goes, and how one call compares with a V100",
+        (),
+    ),
+    "ahead-calls": (
+        panel_calls,
+        "31 calls of the forward pass, given at once and run one after another",
+        (),
+    ),
+    "ahead-waits": (
+        panel_waits,
+        "Ten calls as the card holds them, and what each waits for",
         [
             (X280, "X280 1 to X280 0"),
             ("a", "to a call's cores"),
             ("k", "the last call waited for ends"),
         ],
-        [
-            "One recorded step of examples/diffusion.py, 7.4 M parameters, 128"
-            " images, one card. A band's colour is the family that worked most."
-        ],
-    )
-    return s.finish(int(end + 8))
+    ),
+}
 
 
 if __name__ == "__main__":
-    write("ahead", draw)
+    write_panels(FIGURES)
