@@ -268,16 +268,20 @@ def scalars():
 
 
 def looked_up():
-    """A module's table looked up and written in turns. The second lookup, and later the
-    33rd after a write, begin to read a copy in rows."""
+    """A module's table and a plain tensor looked up and written in turns. The second
+    lookup of the first, and later the 33rd after a write, begin to read a copy in rows;
+    of the other the ninth after each."""
     torch.manual_seed(7)
-    table = nn.Embedding(1000, 96, dtype=BF16, device="tt").requires_grad_(False)
+    module = nn.Embedding(1000, 96, dtype=BF16, device="tt").requires_grad_(False)
+    plain = torch.randn(1000, 96, dtype=BF16, device="tt")
     at, seen = torch.randint(0, 1000, (3, 70)).to("tt"), []
     with torch.no_grad():
-        for step in range(4):
-            seen += [table(at) for _ in range(40)][::8]
-            table.weight[100 * step : 100 * step + 90] = step
-            seen += [table(at), table.weight[300:900].index_select(0, at[0] % 600)]
+        for table in (module.weight, plain):
+            for step in range(4):
+                seen += [nn.functional.embedding(at, table) for _ in range(40)][::8]
+                table[100 * step : 100 * step + 90] = step
+                seen += [nn.functional.embedding(at, table)]
+                seen += [table[300:900].index_select(0, at[0] % 600)]
     return seen
 
 

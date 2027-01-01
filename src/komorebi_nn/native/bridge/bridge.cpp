@@ -135,8 +135,10 @@ namespace knn {
         };
 
         std::vector<Copy> list;
-        // Lookups since the last write, and how many come before a copy in rows.
+        // Lookups of a weight since the last write, and how many come before a copy
+        // in rows; of any other tensor what they have paid of one.
         int lookups = 0, wait = 1;
+        float paid = 0;
     };
 
     // The Bridge's own storage: no device sees it.
@@ -457,32 +459,47 @@ namespace knn {
         return out;
     }
 
-    void Bridge::looked_up(const std::shared_ptr<Storage>& storage) {
+    void Bridge::looked_up(const std::shared_ptr<Storage>& storage, float share) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         auto& copies = storage->copies;
         if (!copies) {
             copies = std::make_shared<Storage::Copies>();
         }
-        if (!storage->by_rows && ++copies->lookups >= copies->wait) {
-            storage->by_rows = true;
+        if (storage->by_rows) {
+            return;
         }
+        ++copies->lookups;
+        copies->paid += share;
+        storage->by_rows = (
+            storage->role == Storage::Role::data ? copies->paid >= 1
+                                                 : copies->lookups >= copies->wait
+        );
     }
 
     void Bridge::hold_back(Storage& storage) {
         storage.copies->lookups = 0;
+        storage.copies->paid = 0;
         storage.copies->wait = kLookupsAfter;
         storage.by_rows = false;
     }
 
-    Operand Bridge::table(const Input& in, const Operand& from) {
+    Operand Bridge::table(const Input& in, const Operand& from, int64_t rows_read) {
         const auto& storage = in.base.storage;
         Recorder* const recorder = Recorder::current();
         const bool given = recorder != nullptr && recorder->is_given(in.base);
+        // Of a copy's cost: a row out of tiles takes about four times what laying one in
+        // rows does, and the copy's command as long as so many tiles' rows.
+        constexpr int64_t kCommand = 16384;
+        const int64_t tiles = (in.base.shape[1] + 31) / 32;
+        const float share = (
+            4.0f * rows_read * tiles / (in.base.shape[0] * tiles + kCommand)
+        );
         // a list's lookups are all as its first: it is given again where that holds
         const bool rows = (
-            given ? recorder->looks_up(in.base, storage->by_rows) : +storage->by_rows
+            given ? recorder->looks_up(in.base, storage->by_rows, share)
+                  : +storage->by_rows
         );
-        looked_up(storage);
+        looked_up(storage, share);
         if (!rows) {
             return from;
         }
@@ -491,6 +508,7 @@ namespace knn {
             out.base = kept(in.base, from.base.placement, {}, kLookedUp);
             return out;
         } catch (const OutOfMemory&) {
+            Recorder::breaks("a lookup without room for its copy in rows");
             std::lock_guard<std::mutex> hold(copies_lock_);
             hold_back(*storage);
             return from;
@@ -3874,10 +3892,9 @@ namespace knn {
         // before the copy: it takes what room is left, and one held here is not freed
         const Tensor out = fresh(in.dtype(), shape, way.out);
         if (
-            looks_in_rows_ && in.base.storage->role != Storage::Role::data &&
-            from.base.shape == in.base.shape && device_->gains_in_rows(from, by, dim)
+            looks_in_rows_ && from.base.shape == in.base.shape && device_->gains_in_rows(from, by, dim)
         ) {
-            from = table(in, from);
+            from = table(in, from, shape[dim]);
         }
         with_room([&] {
             device_->gather(from, by, dim, out);

@@ -82,9 +82,11 @@ namespace knn {
         return found;
     }
 
-    bool Recorder::looks_up(const Tensor& table, bool now) {
+    bool Recorder::looks_up(const Tensor& table, bool now, float share) {
         const uint64_t id = static_cast<const CardStorage&>(*table.storage).id;
-        return looked.emplace(id, now).first->second;
+        Looked& all = looked.emplace(id, Looked{now, 0}).first->second;
+        all.share += share;
+        return all.rows;
     }
 
     void Recorder::draws(const Drawn& fresh) {

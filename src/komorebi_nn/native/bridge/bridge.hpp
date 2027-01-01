@@ -493,10 +493,10 @@ namespace knn {
             const Phases& by = {}
         );
 
-        // `storage`, a weight, was looked up by an index: the next lookup reads a copy
-        // in rows. Once written, or dropped for room, it takes so many first.
+        // `storage` was looked up. The next lookup reads a copy in rows: a weight's (so
+        // many after a write), any other's once `share`s of a copy's cost add up to 1.
         static constexpr int kLookupsAfter = 32;
-        void looked_up(const std::shared_ptr<Storage>& storage);
+        void looked_up(const std::shared_ptr<Storage>& storage, float share);
         // Drops the copies of a storage that is about to be written.
         void written(const Tensor& t);
 
@@ -631,7 +631,7 @@ namespace knn {
         // A copy of `base` in rows. OutOfMemory: other copies stay.
         Tensor rows_of(const Tensor& base);
         // `from`, the table of a lookup, or its copy in rows.
-        Operand table(const Input& in, const Operand& from);
+        Operand table(const Input& in, const Operand& from, int64_t rows_read);
         // Has lookups read `storage` itself again. Under copies_lock_.
         static void hold_back(Storage& storage);
         // Drops a lookups' copy, else the one used longest ago; false: there is none.

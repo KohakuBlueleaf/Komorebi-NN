@@ -165,8 +165,8 @@ namespace knn::face {
             }
         }
         return std::all_of(looked_.begin(), looked_.end(), [&](const auto& one) {
-            const auto& [k, rows] = one;
-            return storage_of(given[k]).base.base.storage->by_rows == rows;
+            const auto& [k, looked] = one;
+            return storage_of(given[k]).base.base.storage->by_rows == looked.rows;
         });
     }
 
@@ -231,8 +231,8 @@ namespace knn::face {
                 const Recorder::Copy& copy = copies_[k].copy;
                 Tensor base = copy.base;
                 base.storage = outside[copies_[k].of];
-                const Tensor made = bridge().kept(
-                    base, copy.at, copy.order, copy.bits, copy.by
+                const Tensor made = (
+                    bridge().kept(base, copy.at, copy.order, copy.bits, copy.by)
                 );
                 outside[ids_.size() - copies_.size() + k] = made.storage;
             }
@@ -253,8 +253,8 @@ namespace knn::face {
             }
             return std::nullopt;
         }
-        for (const auto& [k, rows] : looked_) {
-            bridge().looked_up(outside[place_[k]]);
+        for (const auto& [k, looked] : looked_) {
+            bridge().looked_up(outside[place_[k]], looked.share);
         }
         return outside;
     }
