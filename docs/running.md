@@ -74,13 +74,14 @@ later call raises. A program that makes no call and waits for none is not told b
 `torch.compile` traces the whole model at its first call, and for a large one that is most of the wait: of 20 s for
 SDXL's U-Net the device's own part is half a second. A model made of many blocks of one kind need not be traced whole.
 diffusers' `compile_repeated_blocks()` compiles each such block, and those that are alike share one trace; in a model of
-your own call `block.compile()` on each. SDXL's U-Net in bf16, a step with guidance at 1024 x 1024, one P150A:
+your own call `block.compile()` on each. SDXL's U-Net in bf16, a step with guidance at 1024 x 1024, one P150A, the median
+of 40 steps, over which the card lowers its clock (the first few take a tenth less):
 
 | | First step, s | Every other, ms |
 |---|---:|---:|
-| eager | 0.4 | 173 |
-| `torch.compile(unet)` | 20 | 146 |
-| `unet.compile_repeated_blocks()` | 2.1 | 142 |
+| eager | 0.4 | 178 |
+| `torch.compile(unet)` | 21 | 155 |
+| `unet.compile_repeated_blocks()` | 1.6 | 151 |
 
 What lies between the blocks runs in eager then, and nothing is joined over a block's end.
 
