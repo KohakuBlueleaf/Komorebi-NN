@@ -1681,8 +1681,8 @@ namespace knn::face {
         // What torch's bilinear and its gradients are made of: the sum over `sumdim` of
         // the product of three operands, each with dims of size 1 where `expand` says
         // so. torch takes one position of dim `along` at a time; here it is as many as
-        // leave what two operands make small, and these are the two whose product has
-        // the fewest elements.
+        // leave what two operands make small, and these are the two whose product needs
+        // the least memory.
         T trilinear(
             const T& i1,
             const T& i2,
@@ -1737,14 +1737,23 @@ namespace knn::face {
                 }
                 return made;
             };
+            const int64_t all = sizes[along];
+            // What lies between the two products at a time, and then in all.
+            const auto held = [&](size_t last) {
+                const auto [made, elements] = pair(last);
+                const bool parts = made.find(char('a' + along)) != std::string::npos;
+                const double least = parts ? elements / all : elements;
+                return std::pair{
+                    std::max(least, std::min<double>(elements, kMost)), elements
+                };
+            };
             size_t last = 2;
             for (const size_t other : {0, 1}) {
-                if (pair(other).second < pair(last).second) {
+                if (held(other) < held(last)) {
                     last = other;
                 }
             }
             const auto [middle, elements] = pair(last);
-            const int64_t all = sizes[along];
             int64_t some = all;
             if (elements > kMost && middle.find(char('a' + along)) != std::string::npos) {
                 some = std::clamp<int64_t>(kMost / (elements / all), 1, all);
