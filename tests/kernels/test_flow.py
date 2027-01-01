@@ -44,7 +44,7 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
         ("places", "a core works on other keys than it means"),
         ("numbers", "cores: "),  # it goes too early, or never: whichever comes first
         # it counts only the runs in which the two hand keys on to one another
-        ("chains", "lands on one still in use"),
+        ("chains", "cores: "),  # keys land on some in use, or are not those it means
         # a block is read while the one two before is still in use
         ("early", "lands on one still in use"),
         # a core takes the states of a round before it gives its own
@@ -52,7 +52,7 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
         # states come for a run before those of the last are joined
         ("ready", "a state lands on one not yet joined"),
         # words that do not say which command they are of
-        ("words", "a core leaves with a word still to come, or too many"),
+        ("words", "cores: "),  # it leaves with some still to come, or waits for ever
     ],
 )
 def test_it_sees_what_would_go_wrong_on_a_card(flow, broken, why):

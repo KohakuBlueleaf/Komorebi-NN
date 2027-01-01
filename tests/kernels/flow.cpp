@@ -4,6 +4,7 @@
 // place written that is still in use, does no word come to a command that is over, and
 // does every row meet every key it sees once? Argument: what to break, to see that this
 // finds it.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -740,7 +741,11 @@ int main(int count, char** given) {
             s.keys = up_to(i % 5 == 0 ? 60 : 16);
             s.head = s.value = 2;
             s.block = kStep * up_to(kSteps);
-            s.held = up_to(13);
+            // rows that fit: fewer with a tree, or none
+            s.held[0] = up_to(13);
+            for (uint32_t t = 1; t <= NN_MOST_ROUNDS; ++t) {
+                s.held[t] = random() % (s.held[t - 1] + 1);
+            }
             s.causal = random() % 2;
             s.cores = cores;
             uint64_t time;
@@ -763,6 +768,7 @@ int main(int count, char** given) {
                 p.lines = nn_least(cores / p.across, units);
                 p.lines = random() % 2 ? p.lines : up_to(p.lines);
                 p.chain = up_to(12);
+                p.one_reads = !s.causal && random() % 2 != 0;
                 p.first_keys = kStep * up_to(p.block_keys / kStep);
             } else {
                 ++dealt;
@@ -770,7 +776,7 @@ int main(int count, char** given) {
             // Told first: what fails ends the program.
             std::printf(
                 "%u heads (%u share keys), %u rows, %u keys%s: %u lines of %u, chains "
-                "of %u, %u pieces of %u heads, %u of others, blocks of %u, then %u\n",
+                "of %u%s, %u pieces of %u heads, %u of others, blocks of %u, then %u\n",
                 p.heads,
                 p.share,
                 p.rows,
@@ -783,6 +789,7 @@ int main(int count, char** given) {
                 p.lines,
                 p.across,
                 p.chain,
+                p.one_reads ? " with a reader each" : "",
                 p.pieces,
                 p.full,
                 p.others,
@@ -835,7 +842,7 @@ int main(int count, char** given) {
             s.heads = 1 + at / 50 % 5;
             s.block = kStep * (1 + at / 250);
             s.head = s.value = 2;
-            s.held = 13;
+            std::fill(std::begin(s.held), std::end(s.held), 13);
             s.cores = cores;
             uint64_t time;
             const Flow p = nn_schedule(&s, &time);

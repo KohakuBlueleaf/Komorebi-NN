@@ -238,11 +238,7 @@ namespace nn::plan {
 
     // Lays `p` out in `arena` bytes; false: it does not fit.
     inline bool lay_out(Attention& p, uint32_t arena) {
-        // Not of a causal head, whose rows see different parts of a step, nor where a
-        // core has so few rows that the ones beside would wait for it.
-        p.hands_norms = (
-            p.short_limit >= 0 && !p.causal && p.chain > 1 && p.block_rows > 2
-        );
+        p.hands_norms = p.short_limit >= 0 && nn_hands_norms(&p);
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
@@ -282,52 +278,71 @@ namespace nn::plan {
         return w.causal ? 1 - (beside - 1) * beside / 2 / (rows * keys) : 1;
     }
 
+    // The most rows of a piece with which `p`, its blocks and slots chosen, fits the
+    // arena where a line has `across` of `cores` cores; 0: none do.
+    inline uint32_t rows_that_fit(
+        Attention p, uint32_t across, uint32_t cores, uint32_t arena
+    ) {
+        p.across = across;
+        p.lines = cores / across;
+        p.full = p.heads;
+        p.pairs = p.causal;  // those have the most runs
+        uint32_t rows = std::min(p.rows, kTurnRows);
+        for (; rows > 0; --rows) {
+            p.block_rows = rows;
+            p.pieces = p.others = up(p.rows, rows);
+            if (lay_out(p, arena)) {
+                break;
+            }
+        }
+        return rows;
+    }
+
     // Deals `p` for `cores` cores by the time a deal takes (attention/schedule.h), with
     // blocks that fit the arena; false: none do.
     inline bool deal(Attention& p, uint32_t cores, uint32_t arena) {
         const uint32_t most = std::min(up(p.keys, kStep) * kStep, kBlockSteps * kStep);
         uint64_t least = ~uint64_t{0};
+        p.causal = p.weights.causal;
         Attention best = p;
         for (uint32_t keys = most; keys > 0; keys -= kStep) {
             // with one place for queries nothing of a run is read before the last has
             // ended
             for (const uint8_t slots : {2, 1}) {
-                uint32_t rows = std::min(p.rows, kTurnRows);
-                while (rows > 0) {
-                    const nn_shapes shapes{
-                        p.heads,
-                        p.rows,
-                        p.keys,
-                        p.share,
-                        p.head,
-                        p.value,
-                        keys,
-                        rows,
-                        p.weights.causal,
-                        cores
-                    };
-                    uint64_t time;
-                    static_cast<Flow&>(p) = nn_schedule(&shapes, &time);
-                    p.slots_q = slots;
-                    if (!lay_out(p, arena)) {
-                        rows = p.block_rows - 1;
-                        continue;
-                    }
-                    const uint32_t runs = nn_runs(&p, 0);
-                    if (slots == 1) {
-                        time += (
-                            uint64_t(runs - 1) *
-                            (
-                                nn_moving(rows * p.head, NN_CORE_READS) +
-                                nn_late(&shapes, &p, p.chain / 2)
-                            )
-                        );
-                    }
-                    if (time < least) {
-                        least = time;
-                        best = p;
-                    }
-                    break;
+                p.block_keys = keys;
+                p.slots_q = slots;
+                nn_shapes shapes{
+                    p.heads,
+                    p.rows,
+                    p.keys,
+                    p.share,
+                    p.head,
+                    p.value,
+                    keys,
+                    p.weights.causal,
+                    cores,
+                    {}
+                };
+                for (uint32_t i = 0; i <= NN_MOST_ROUNDS && 1u << i <= cores; ++i) {
+                    shapes.held[i] = rows_that_fit(p, 1u << i, cores, arena);
+                }
+                uint64_t time;
+                static_cast<Flow&>(p) = nn_schedule(&shapes, &time);
+                if (time == ~uint64_t{0} || !lay_out(p, arena)) {
+                    continue;
+                }
+                if (slots == 1) {
+                    time += (
+                        uint64_t(nn_runs(&p, 0) - 1) *
+                        (
+                            nn_moving(uint64_t(p.block_rows) * p.head, NN_CORE_READS) +
+                            nn_late(&shapes, &p, p.chain / 2)
+                        )
+                    );
+                }
+                if (time < least) {
+                    least = time;
+                    best = p;
                 }
             }
         }

@@ -998,12 +998,20 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
 - Each core of a line has a part of the keys: one core has all of them, or up to 64 share them. So one row of queries
   with many keys uses many cores too.
 - A causal head's pieces are dealt alone, or in pairs (`pairs`): its first and last to one line, the second and the last
-  but one to the next, a light one and a heavy one, two *runs* of the core. Pairs even the work out where all lines are
-  busy; alone, a head's pieces have twice the lines.
+  but one to the next, a light one and then a heavy one, two *runs* of the core. Pairs even the work out where all lines
+  are busy; alone, a head's pieces have twice the lines.
 - The last heads may be cut finer, so that the last round has work for all lines.
 - The lines that have pieces of one head in a round are beside one another. Up to `chain` of them read its keys
-  together: each *step* of three key tiles is read by one line and handed on to both sides, as far as rows see it.
-  Of a causal head the line whose rows see most reads them all; keys that no row of a core sees do not come to it.
+  together: each *step* of three key tiles is read by one line and handed on, as far as rows see it. Of a causal head the
+  line whose rows see most reads them all; keys that no row of a core sees do not come to it. Of another head either the
+  last line of the chain reads them all (`one_reads`), or the steps of a block are read all along it, each block's by
+  other lines, and handed on to both sides.
+- Which of the two is a matter of the NoC. One mover hands keys on, and its NoC runs one way round each row of the grid: to
+  the line before a core it is one step, to the line after it the whole round, and all such passes of a row share its
+  links. With three key tiles 512 wide (196 KB) a block took 9.8 us in a chain of 40 lines whose last line reads, which is
+  its work, and 37 us where the middle or the first one does. Heads 64 wide have an eighth of the bytes: there
+  the turns are cheaper, for the lines then also share the making of the keys' norms, 0.9 us a step. In pairs the light
+  run goes the long way round and the heavy one the short.
 
 **Why nobody waits in a circle** (`attention/flow.h`). A core holds two blocks of keys.
 
@@ -1040,18 +1048,24 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
   written.
 
 **How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call alone from its shape, the pieces, the lines,
-the cores of a line and the lines of a chain, and `nn_schedule` takes the least. A model's attention waits for the product that makes its
+the cores of a line and the lines of a chain, and `nn_schedule` takes the least of the cuts that fit: the planner tells it
+how many rows a core has room for by the rounds of its line's trees, whose states need room too. Of heads 512 wide a core
+holds two rows, with three cores a line only one. A model's attention waits for the product that makes its
 queries, so its cores begin at the same time and share the memory, as those of a call alone do. Independent calls in a
 row overlap and would do better with shorter chains; they are not what is chosen for. The costs are ns of one core's
 work, fitted to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
 
 - Where a round ends within a head, its lines hand keys on to other lines each round, and a delay spreads through all of
-  them: `NN_MIXED` of the work, more in causal calls. Lines that are a multiple of a head's pieces keep their partners.
+  them: `NN_MIXED` of the work, more in causal calls, and nothing seen of it where the last line reads. Lines that are a multiple of a head's pieces keep their partners.
   Not where a run has one block of keys: the next run's then come while this one is worked on.
 - What a line waits for is one walk of the fullest line through the blocks of its runs (`nn_go`): a block is asked for once
   the one before is there and its place is free, it is read, its steps pass over the lines of the chain one behind the
   other, and the line begins with it when its own work is done. What it stood idle is what the call loses. So a large
   block behind a small first one is dear: the small one hides little of its reading.
+- A block is not there before its passes have gone over the links (`nn_round`): twelve cores' of a row the long way
+  round, else those of a line's cores, whose neighbours are so many cores away. They take twice their bytes at 63 a ns.
+  Where the last line of each chain reads, the next block is read while this one is worked on, and a far line is behind
+  once a call. Chains then are long: few cores read, and their reads meet fewer passes (`NN_MEETS`).
 - Of a causal chain the line with most work reads the keys and waits for nobody; those further on wait longer and have
   less to do. So a chain ends with its first line or its last, whichever is later.
 - In a pair the line that has the keys of the first run last reads those of the second, for which the others then wait: the
@@ -1154,6 +1168,20 @@ as a model's calls wait for one another:
 | 16 x 2048 x 2048, causal | 218.8 | 190.0 | 211.9 |
 
 The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
+
+Few wide heads, as an image decoder's one head of 512 over all its pixels; us a call in a row that need nothing of one
+another, by the card's clock, queries and keys of one length:
+
+| Heads x wide | 1,024 | 4,096 | 16,384 | 16,384, causal |
+|---|---:|---:|---:|---:|
+| 1 x 128 | 34 | 122 | 1,207 | 995 |
+| 1 x 256 | 47 | 274 | 2,389 | 2,053 |
+| 1 x 512 | 99 | 448 | 5,060 | 3,345 |
+| 4 x 256 | 79 | 635 | 7,547 | 4,777 |
+| 4 x 512 | 144 | 1,504 | 15,500 | 10,225 |
+
+Heads of more than 640 do not fit a core and are composed of matmul and softmax, which is far slower: one head 1,024
+wide over 1,024 rows takes 2,314 us, over 16,384 half a second.
 
 **Its gradients.** The three, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for
 long keys (`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.
@@ -1987,6 +2015,7 @@ takes: on a card a difference is a hang.
 `tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids and several commands in a row, with
 writes and wakes that land late: how an attention's rows and keys are dealt to cores, and whom each wakes. The deal is
 that of `attention/schedule.h`, worked out from measured costs.
+`tests/kernels/test_cuts.py` holds the cut that is picked against every cut that fits, for 1 to 10 heads, 64 to 640 wide.
 `tests/kernels/test_grid.py` runs the attention kernel's own code for whole grids, a thread for each CPU of each core,
 with reads, writes and wakes that land late, and compares the results with float64. The grid is that of a second card,
 where a core's rank among all cards is not its rank on its own. Its second part takes waits out of the code one at a
