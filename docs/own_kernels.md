@@ -57,6 +57,7 @@ above, below = komorebi_nn.kernel(split)(x, 0.25)
 | two values | `km.maximum(a, b)`, `km.minimum(a, b)` |
 | a choice | `km.where(a > b, x, y)`, with `>` `<` `>=` `<=` `==` `!=` between values or a value and a number |
 | the partner in the row | `komorebi_nn.turn_halves(x)`, `komorebi_nn.turn_pairs(x)` |
+| the whole row | `km.row_sum(x)`, `km.row_mean(x)`, `km.row_max(x)`, `km.row_min(x)` |
 
 GELU, for one, is `0.5 * x * (1 + km.erf(x * 0.70710678))`. An `if` on a value is written with `km.where`; an `if` on
 something Python knows is an ordinary `if`. One formula may call another. The function runs once for each way of
@@ -72,7 +73,26 @@ there. Halves are turned within one command where they are whole tiles, the last
 most 512; else they are exchanged by copies first, which is right but costs about what torch's operators do, and each
 tensor that is turned then counts twice among the 8.
 
-A sum over a row, a product of matrices or any other neighbour's value is not in a formula: use torch's
+**A value of the whole row** is the sum, the mean, the largest or the smallest of anything a formula computes, over the
+last dimension of the result. Every element of the row reads the same one, and it may stand in what the next is made of:
+
+```python
+@km.tile_function
+def layer_norm(x):
+    d = x - km.row_mean(x)
+    return d * km.rsqrt(km.row_mean(d * d) + 1e-5)
+
+@km.tile_function
+def softmax(x):
+    e = km.exp(x - km.row_max(x))
+    return e / km.row_sum(e)
+```
+
+A row counts all the result's columns: an operand that is broadcast along it counts as often as it is read. What lies
+behind the end of a last tile does not count. The results keep the formula's one shape, so a sum alone is better
+`x.sum(-1)`. In a gradient each such value gives one of its own: that of `x - km.row_mean(x)` is `d - km.row_mean(d)`.
+
+A sum over another dimension, a product of matrices or any other neighbour's value is not in a formula: use torch's
 operators beside it, or a class. Such a line is refused by name at the first call. One formula has at most 8 tensors, 4
 results and about 90 operations; a longer one is two formulas.
 
