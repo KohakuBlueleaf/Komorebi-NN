@@ -1,5 +1,6 @@
 /* The queue's thread, noting when each command began and ended, for timeline.py: the notes
  * lie before the staging, which timeline.py's copy of the package begins at 1 MiB. */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "kmx.h"
@@ -20,11 +21,16 @@ typedef struct {
 } note_t;
 
 static uint32_t g_begun[KNQ_WINDOW] __attribute__((section(".data"))) = {1u};
+/* the thread's state, which it keeps in the card's memory: known by its first command */
+static queue_t* g_queue __attribute__((section(".data"))) = (queue_t*)8;
 
 static int noted_submit(const km_command_t* command, uint32_t* handle) {
     const uint32_t now = (uint32_t)kmx_time();
     const int status = kmx_submit(command, handle);
-    if (status == KMX_OK) g_begun[((const entry_t*)command)->number % KNQ_WINDOW] = now;
+    const entry_t* entry = (const entry_t*)command;
+    const uint32_t place = entry->number % KNQ_WINDOW;
+    if (status == KMX_OK) g_begun[place] = now;
+    g_queue = (queue_t*)((uintptr_t)(entry - place) - offsetof(queue_t, entry));
     return status;
 }
 
@@ -35,12 +41,12 @@ static int noted_poll(kmx_event* event) {
         return status;
     }
     uint32_t place = 0;
-    while (place < g_queue.running && g_queue.handle[place] != event->handle) place++;
-    const uint32_t number = g_queue.number[place];
+    while (place < g_queue->running && g_queue->handle[place] != event->handle) place++;
+    const uint32_t number = g_queue->number[place];
     volatile uint64_t* to = (volatile uint64_t*)(uintptr_t)(
-        g_queue.records - KNQ_RECORDS_AT + NOTES_AT + number % NOTES * sizeof(note_t)
+        g_queue->records - KNQ_RECORDS_AT + NOTES_AT + number % NOTES * sizeof(note_t)
     );
-    to[0] = number | (uint64_t)g_queue.entry[number % KNQ_WINDOW].command.hdr << 32;
+    to[0] = number | (uint64_t)g_queue->entry[number % KNQ_WINDOW].command.hdr << 32;
     to[1] = g_begun[number % KNQ_WINDOW] | (uint64_t)(uint32_t)kmx_time() << 32;
     return status;
 }

@@ -19,7 +19,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from timeline import NOTES, NOTES_AT, TICKS, kernels, opened  # noqa: E402
+from timeline import DONE_AT, NOTES, NOTES_AT, TICKS, kernels, opened, started  # noqa: E402  # noqa: E402
 
 FAMILIES = {
     "copy": "move",
@@ -29,7 +29,14 @@ FAMILIES = {
     "pull": "move",
     "send": "exchange",
     "attention_backward": "attention",
+    "attention_long_backward": "attention",
+    "reduce_tiles": "reduce",
+    "scatter_images": "scatter",
     "normalize_backward": "normalize",
+    "normalize_groups": "normalize",
+    "normalize_groups_backward": "normalize",
+    "window": "move",  # an image made larger, in these models
+    "lookup": "scatter",
 }
 
 
@@ -75,13 +82,19 @@ def main():
 
     import komorebi_nn  # noqa: PLC0415
 
-    args.device = "tt"
+    args.device, args.compile = "tt", False
     channel = places[0][6]
-    done = ctypes.c_uint32.from_address(channel)
+    done = ctypes.c_uint32.from_address(channel + DONE_AT)
     notes = (ctypes.c_uint32 * (4 * NOTES)).from_address(channel + NOTES_AT)
     notes = np.ctypeslib.as_array(notes).reshape(-1, 4)
     queue = sys.modules["komorebi_nn.device"]._open
     kinds = {queue.kernel(k) & 0xFF: k for k in kernels()}
+    ctypes.c_void_p.in_dll(noting, "done").value = channel + DONE_AT
+    count_of = ctypes.c_int.in_dll(noting, "given")
+
+    def given(name):  # given.c's numbers, of the calls since count_of was 0
+        kept = (ctypes.c_uint32 * (1 << 17)).in_dll(noting, f"given_{name}")
+        return np.ctypeslib.as_array(kept)[: count_of.value]
 
     class Named(TorchDispatchMode):
         """Notes which operator gave each command."""
@@ -104,7 +117,7 @@ def main():
             with Named():
                 step()
             komorebi_nn.synchronize()
-            first = done.value
+            first, count_of.value = done.value, 0
             step()
             komorebi_nn.synchronize()
         numbers = np.arange(first + 1, done.value + 1)
@@ -114,6 +127,9 @@ def main():
         # from the first command's begin; the card's counter may wrap
         begun = (rows[:, 2] - rows[0, 2]).astype(np.int32) / TICKS
         ended = (rows[:, 3] - rows[0, 2]).astype(np.int32) / TICKS
+        if not np.array_equal(given("call"), numbers):
+            raise SystemExit(f"{name}: {count_of.value} calls given")
+        begun = started(begun, ended, given("group"))
         share, idle = shares(begun, ended)
         family, call = collections.Counter(), collections.Counter()
         count, often = collections.Counter(), collections.Counter(names)

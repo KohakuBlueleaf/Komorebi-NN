@@ -1,5 +1,5 @@
-"""Writes what the scripts of this folder measured into the README, docs/measured.md
-and docs/images/measured.py:
+"""Writes what the scripts of this folder measured into the README, docs/measured.md,
+docs/internals/kernels.md and docs/images/measured.py:
 
     python docs/measure/fill.py RECORDS
 
@@ -7,8 +7,10 @@ RECORDS holds what they printed, on one build. What is not there stays as it is:
 
     models-*.txt    models.py; of several runs of a model, a sweep's too, the median
     sweep-*.txt     models.py --steps 6 --batches 16,32,64,128,256,512,1024 dit
-    ops/            operators.py --out RECORDS/ops --tag=-1, and so on: the median
-    errors.txt      operators.py --check --out RECORDS/ops
+    ops/            operators.py --out RECORDS/ops --tag=-1, and so on, its three sets,
+                    with --device tt and ttnn: the median; then with --check
+    attention*.txt  attention.py, conv_gradients.py and linear_gradients.py, each some
+    conv_gradients*.txt  linear_gradients*.txt                 times: the median
     where-*.txt     where.py
     shares-*.txt    steps.py --width 256 --depth 6 --shares, on one card and on two
     profile.txt     steps.py --width 256 --depth 6 --profile
@@ -26,13 +28,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 README, PAGE = REPO / "README.md", REPO / "docs/measured.md"
 NUMBERS = REPO / "docs/images/measured.py"
-sys.path.insert(0, str(NUMBERS.parent))
+KERNELS = REPO / "docs/internals/kernels.md"
+sys.path[:0] = [str(Path(__file__).parent), str(NUMBERS.parent)]
 
 # models.py's name: the row's name in the tables, and in the README's first one.
 MODELS = {
     "unet": (
         "SDXL U-Net, a step with guidance",
         "SDXL U-Net, a step with guidance, 1024 x 1024",
+    ),
+    "unet-compiled": (
+        "SDXL U-Net, its blocks compiled",
+        "The same with its blocks compiled",
     ),
     "vae": ("SDXL VAE, decoding", "SDXL VAE, decoding 1024 x 1024"),
     "vit32": ("ViT-B/16, 32 images", None),
@@ -47,7 +54,8 @@ MODELS = {
     "resnet": ("ResNet-18, 11.2 M", None),
 }
 OWN_BATCH = {
-    "unet": 2, "vae": 1, "vit32": 32, "vit1": 1, "dit": 128, "dit-large": 128,
+    "unet": 2, "unet-compiled": 2, "vae": 1,
+    "vit32": 32, "vit1": 1, "dit": 128, "dit-large": 128,
     "classifier": 256, "language": 64, "resnet": 128,
 }  # fmt: skip
 WHERE = {
@@ -56,6 +64,13 @@ WHERE = {
     "vit32": "ViT-B/16, 32 images",
     "dit": "diffusion, training",
 }
+PRODUCTS = (  # the rows of docs/images/measured.py's PRODUCT_TIMES
+    "matmul 1024 x 1024 x 1024",
+    "matmul 4096 x 4096 x 4096",
+    "conv2d 3x3, 320 ch, 64 x 64",
+    "conv2d 3x3, 512 ch, 64 x 64",
+    "conv2d 3x3, 1280 ch, 32 x 32",
+)
 NONE = ("", "-", "–", "not measured yet")
 
 
@@ -91,6 +106,12 @@ class Page:
             cells = [c.strip() for c in lines[i].split("|")[1:-1]]
             out.append((i, dict(zip(names, cells, strict=True))))
         return out
+
+    def line(self, place, text):
+        """Puts `text` in the line `place`."""
+        lines = self.text.split("\n")
+        lines[place] = text
+        self.text = "\n".join(lines)
 
     def put(self, header, key, new, fastest=()):
         """Puts `new` into the row whose first cells are `key`; the least of the
@@ -179,8 +200,9 @@ def fill_models(readme, page, folder):
             (page, "| Program | Batch | One card | Two cards |", "V100, fp16"),
         ):
             there = doc.put(header, (row,), cells, ("One card", "Two cards", v100))
-            share = number(there["One card"]) / number(there[v100])
-            doc.put(header, (row,), {"Card / V100": f"{share:.2f}"})
+            if number(there[v100]):
+                share = number(there["One card"]) / number(there[v100])
+                doc.put(header, (row,), {"Card / V100": f"{share:.2f}"})
         if first:
             cells = {c: f"{number(ms):.0f}&nbsp;ms" for c, ms in cells.items()}
             times = ("One card", "Two cards", "V100")
@@ -195,23 +217,63 @@ def fill_models(readme, page, folder):
     return {key: times for key, (times, _) in runs.items()}
 
 
-def fill_operators(readme, page, folder):
-    """The tables of single operators."""
-    times, least = {}, {}
-    for file in sorted((folder / "ops").glob("tt-bfloat16-*.txt")):
-        for line in file.read_text().splitlines():
-            name, layout, us, _, bound = line.split("\t")
-            times.setdefault(name, {}).setdefault(layout, []).append(float(us))
-            least[name] = float(bound)
-    for name, layouts in times.items():
-        each = {layout: statistics.median(runs) for layout, runs in layouts.items()}
+def read_operators(folder):
+    """{name: {layout: microseconds, the median of the runs}} of ours and {name: the
+    least}; {name: [(us, way, error)]} of TT-NN's ways, the fastest first."""
+    from operators import most, read, read_ttnn  # noqa: PLC0415
+
+    times, least, ttnn = {}, {}, {}
+    for name, layout, us, _, bound, _ in read(folder, "tt"):
+        times.setdefault(name, {}).setdefault(layout, []).append(float(us))
+        least[name] = float(bound)
+    times = {
+        name: {layout: statistics.median(runs) for layout, runs in layouts.items()}
+        for name, layouts in times.items()
+    }
+    others, errors = read_ttnn(folder)
+    for name, ways in others.items():
+        for way, runs in ways.items():
+            called, traced = (
+                statistics.median(each) for each in list(zip(*runs, strict=True))[:2]
+            )
+            said = way + (", traced" if traced < called else "")
+            row = min(called, traced), said, errors[name, way]
+            ttnn.setdefault(name, []).append(row)
+        # the fastest first, those that are too far off behind them
+        ttnn[name].sort(key=lambda row, name=name: (row[2] > most(name), row[0]))
+    return times, least, ttnn
+
+
+def in_dram(ways):
+    """The fastest way that keeps its tensors in DRAM."""
+    return next(row for row in ways if "L1" not in row[1])
+
+
+def fill_operators(readme, page, kernels, folder):
+    """The tables of single operators; the numbers of the sentences beside them."""
+    from operators import CASES  # noqa: PLC0415
+
+    times, least, ttnn = read_operators(folder / "ops")
+    for name in CASES:
+        if name not in times:
+            continue
+        each = {k: us for k, us in times[name].items() if k != "in a chain"}
         us = min(each.values())
         part = 100 * least[name] / us
         cells = {"Komorebi-NN": said(us)}
+        if name in ttnn:
+            cells["TT-NN, in DRAM"] = said(in_dram(ttnn[name])[0])
+            cells["TT-NN, fastest"] = said(ttnn[name][0][0])
+            cell = {
+                "TT-NN's fastest setting": ttnn[name][0][1],
+                "TT-NN": f"{ttnn[name][0][2]:.1e}",
+            }
+            page.put("| Operator | TT-NN's fastest", (name,), cell)
         rivals = ("Komorebi-NN", "TT-NN, in DRAM", "TT-NN, fastest")
         readme.put("| Operator, µs", (name,), cells, (*rivals, "V100, fp16"))
-        cells["The least"] = said(least[name])
-        cells["Share"] = f"{part:.0f} %" if part > 1 else f"{part:.1f} %"
+        if not name.startswith(("gather", "sort", "topk")):  # more than their bytes
+            cells["The least"] = said(least[name])
+            cells["Share"] = f"{part:.0f} %"
         header = "| Operator | Komorebi-NN | The least"
         page.put(header, (name,), cells, (*rivals, "V100, fp16"))
         if "channels_last" in each:
@@ -220,12 +282,172 @@ def fill_operators(readme, page, folder):
                 "channels_last": said(each["channels_last"]),
             }
             fill_layout(page, name, cells)
-    if (folder / "errors.txt").exists():
-        for line in (folder / "errors.txt").read_text().splitlines()[1:]:
-            name, *errors = line.split("\t")
-            if errors:
-                cell = {"Error: Komorebi-NN": errors[-1]}
-                page.put("| Operator | TT-NN's fastest", (name,), cell)
+    errors = {}
+    for line in (folder / "ops/errors.txt").read_text().splitlines():
+        side, name, _, error = line.split("\t")
+        if side == "tt":
+            errors[name] = max(float(error), errors.get(name, 0.0))
+    for name in CASES:
+        if name in errors:
+            cell = {"Error: Komorebi-NN": f"{errors[name]:.1e}"}
+            page.put("| Operator | TT-NN's fastest", (name,), cell)
+    fill_loose(page, times, ttnn, errors)
+    fill_sizes(page, times, ttnn)
+    fill_orders(kernels, times, ttnn)
+
+
+def fill_loose(page, times, ttnn, errors):
+    """The table of what TT-NN does faster than we do, but too far off to count."""
+    from operators import CASES, most  # noqa: PLC0415
+
+    lines = []
+    for name in CASES:
+        if name not in times or name not in ttnn:
+            continue
+        ours = min(us for k, us in times[name].items() if k != "in a chain")
+        us, way, error = min(ttnn[name])
+        if error > most(name) and us < ours < ttnn[name][0][0]:
+            cells = f"{said(ours)} | {errors[name]:.1e} | {said(us)} | {error:.1e}"
+            lines.append(f"| {name} | {cells} | {way} |")
+    replace_rows(page, "| Operator | Komorebi-NN | Error | TT-NN | Error |", lines)
+
+
+def fill_picture(readme, page, folder):
+    """The table of one SDXL picture: the median of the runs' second pictures."""
+    for row, files in (
+        ("one card, bf16", "picture[0-9].txt"),
+        ("one card, bf16, HiFi3", "picture-hifi3*.txt"),
+    ):
+        runs = []
+        for file in folder.glob(files):
+            text = re.sub(r"(?m)^clock.*\n", "", file.read_text())
+            if found := re.search(
+                r"second picture ([\d.]+) s; a step ([\d.]+) ms; decoding, with its way"
+                r" to the host, (\d+) ms\n([\d.]+) of 255",
+                text,
+            ):
+                runs.append([float(x) for x in found.groups()])
+        if not runs:
+            continue
+        whole, step, last, apart = (
+            statistics.median(x) for x in zip(*runs, strict=True)
+        )
+        cells = {
+            "Picture, s": f"{whole:.2f}",
+            "A step, ms": f"{step:.1f}",
+            "Decoding, ms": f"{last:.0f}",
+            "Pixels apart": f"{apart:.2f}",
+        }
+        for doc in (readme, page):
+            doc.put("| Device | Picture, s |", (row,), cells)
+
+
+def fill_sizes(page, times, ttnn):
+    """The table of a few operators from few rows to many."""
+    from operators import SIZES  # noqa: PLC0415
+
+    rows = {}
+    for name in SIZES:
+        if name not in times or name not in ttnn:
+            return
+        what, size = re.match(r"(.*?) ((?:1 x 20 x )?\d+) x", name).groups()
+        rows.setdefault(what, []).append((int(size.split()[-1]), name))
+    lines = []
+    for what, sizes in rows.items():
+        for count, name in sizes:
+            one, chain = times[name]["as made"], times[name].get("in a chain")
+            other = in_dram(ttnn[name])[0]
+            cells = (said(one), said(chain) if chain else "-", said(other))
+            share = (chain or one) / other
+            ratio = "even" if abs(share - 1) < 0.03 else f"{share:.2f}"
+            lines.append(f"| {what} | {count:,} | {' | '.join(cells)} | {ratio} |")
+    replace_rows(page, "| Operator | Rows | Komorebi-NN | In a chain", lines)
+
+
+def fill_orders(kernels, times, ttnn):
+    """The kernels' page's tables of topk, sort and the running sum."""
+
+    def cell(name):
+        one = times[name]["as made"]
+        return f"{one:,.0f} / {in_dram(ttnn[name])[0]:,.0f}"
+
+    if "topk 50 of 32 x 320" not in times or "topk 50 of 32 x 320" not in ttnn:
+        return
+    lines = [
+        f"| {rows:,} rows | " + " | ".join(
+            cell(f"topk 50 of {rows} x {wide}") for wide in (320, 1280)
+        ) + " |"
+        for rows in (32, 512, 2048, 16384)
+    ]  # fmt: skip
+    replace_rows(kernels, "| One P150A, us of a topk 50 of bf16 rows", lines)
+    shapes = [f"{rows} x {wide}" for rows in (1, 8) for wide in (32000, 151936)]
+    lines = []
+    for what, name in (
+        ("topk 50", "topk 50 of {}"),
+        ("sort, descending", "sort {}, descending"),
+        ("cumsum", "cumsum {}"),
+    ):
+        for dtype, end in (("bf16", ""), ("fp32", ", fp32")):
+            cells = " | ".join(cell(name.format(shape) + end) for shape in shapes)
+            lines.append(f"| {what}, {dtype} | {cells} |")
+    replace_rows(kernels, "| One P150A, us of a call in a row, ours / TT-NN's", lines)
+
+
+def fill_kernels(kernels, folder):
+    """The kernels' page's tables of attention and of the gradients of products."""
+    forward, heads = {}, {}
+    for file in folder.glob("attention*.txt"):
+        for line in file.read_text().splitlines():
+            if found := re.match(r"(.*?): waited for (.*)", line):
+                name = found[1].replace(" causal", ", causal")
+                times = re.findall(r"([\d.]+) us", found[2])
+                forward.setdefault(name, []).append([float(us) for us in times])
+            elif found := re.match(r"(.*?) (one kernel|composed) .* us (.*) us", line):
+                both = heads.setdefault(found[1], {}).setdefault(found[2], [])
+                both.append(float(found[3].replace(",", "")))
+
+    def middle(runs):
+        return [statistics.median(each) for each in zip(*runs, strict=True)]
+
+    for i, row in kernels.rows("| Heads x queries x keys |") if forward else ():
+        name = row["Heads x queries x keys"]
+        cells = " | ".join(said(us) for us in middle(forward[name]))
+        kernels.line(i, f"| {name} | {cells} |")
+    header = "| Batch x heads x queries x keys x width |"
+    for i, row in kernels.rows(header) if heads else ():
+        name, commands = list(row.values())[:2]
+        times = (heads[name][way] for way in ("one kernel", "composed"))
+        cells = " | ".join(f"{statistics.median(runs):,.0f}" for runs in times)
+        kernels.line(i, f"| {name} | {commands} | {cells} |")
+    for stem, header in (
+        ("conv_gradients", "| Images, side, channels, kernel, stride | Weight |"),
+        ("linear_gradients", "| Rows, inputs to outputs | Weight |"),
+    ):
+        rows = {}
+        for file in folder.glob(f"{stem}*.txt"):
+            for line in file.read_text().splitlines():
+                name, *cells = [cell.strip() for cell in line.split("|")[1:-1]] or [""]
+                if cells and re.match(r"[\d,.]+$", cells[0]):
+                    rows.setdefault(name, []).append([number(cell) for cell in cells])
+        if rows:
+            lines = [
+                f"| {name} | {' | '.join(f'{us:,.0f}' for us in middle(runs))} |"
+                for name, runs in rows.items()
+            ]
+            replace_rows(kernels, header, lines)
+
+
+def replace_rows(page, header, lines):
+    """Puts `lines` in the place of all rows of a table."""
+    text = page.text.split("\n")
+    found = [i for i, line in enumerate(text) if line.startswith(header)]
+    if len(found) != 1:
+        raise SystemExit(f"{page.path.name}: {len(found)} tables begin {header!r}")
+    begin = end = found[0] + 2
+    while text[end].startswith("|"):
+        end += 1
+    text[begin:end] = lines
+    page.text = "\n".join(text)
 
 
 def fill_layout(page, name, cells):
@@ -384,6 +606,10 @@ SENTENCES = (
     "A step of that training makes {calls:,} calls to the device",
     "of the {step:.0f} ms of a step, the card waits for Python less than one.",
     "but of the step's {calls:,} calls only about a hundred are products.",
+    "alone could do: between {rate_least:.0f} and {rate_most:.0f} percent of it.",
+    "a large product, 4096 cubed, reaches {rate_4096:.0f} % of that; a small one, 1024"
+    " cubed, is over in {small:.0f} µs and reaches {rate_1024:.0f} %. The 3 x 3"
+    " convolutions here reach {rate_conv_least:.0f} to {rate_conv_most:.0f} %,",
     # Python runs ahead
     "A step strings {calls:,} such calls together,",
     "one training step of {calls:,} calls over {step:.0f} milliseconds on four lines:"
@@ -483,6 +709,22 @@ def values_of(page, runs, shares, filled):
     ):
         ours, ttnn, v100 = operators[row]
         out |= {f"{key}1": ours, f"{key}2": ttnn, f"{key}0": v100}
+    rates = {
+        size: 100 * work / measured.MATRIX_UNITS / operators[row][0]
+        for (size, _, work, _), row in zip(
+            measured.PRODUCT_TIMES, PRODUCTS, strict=True
+        )
+    }
+    convolutions = [rate for size, rate in rates.items() if " to " in size]
+    out |= {
+        "small": operators["matmul 1024 x 1024 x 1024"][0],
+        "rate_1024": rates["1024 x 1024 x 1024"],
+        "rate_4096": rates["4096 x 4096 x 4096"],
+        "rate_conv_least": min(convolutions),
+        "rate_conv_most": max(convolutions),
+        "rate_least": min(rates.values()),
+        "rate_most": max(rates.values()),
+    }
     for images, one, two in split:
         out |= {f"work{images}_1": one[0], f"work{images}_2": two[0]}
     for program, size, one, two in gain:
@@ -511,9 +753,12 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     folder = Path(sys.argv[1])
-    readme, page = Page(README), Page(PAGE)
+    readme, page, kernels = Page(README), Page(PAGE), Page(KERNELS)
     runs = fill_models(readme, page, folder)
-    fill_operators(readme, page, folder)
+    if (folder / "ops").exists():
+        fill_operators(readme, page, kernels, folder)
+    fill_picture(readme, page, folder)
+    fill_kernels(kernels, folder)
     fill_where(readme, page, folder)
     fill_profile(readme, folder)
     shares = read_shares(folder)
@@ -522,10 +767,14 @@ def main():
     for doc, sentences in ((readme, SENTENCES), (page, PAGE_SENTENCES)):
         for sentence in sentences:
             doc.fill(sentence, values)
-    for doc in (readme, page):
+    for doc in (readme, page, kernels):
         doc.path.write_text(doc.text)
         for i, line in enumerate(doc.text.split("\n"), 1):
-            if len(line) > 120 and not re.match(r"\||  <img", line):
+            if (
+                doc is not kernels
+                and len(line) > 120
+                and not re.match(r"\||  <img", line)
+            ):
                 print(f"{doc.path.name}:{i} has {len(line)} characters")
 
 

@@ -4,11 +4,13 @@
     python docs/measure/models.py --device tt --cards 2 dit dit-large
     python docs/measure/models.py --device cuda --dtype float16 unet
     python docs/measure/models.py --device tt --batches 16,64,256 dit
+    python docs/measure/models.py --device tt --compile unet
 
 A step is waited for. The time is the median of --steps of them after a warm-up; the
 first step's time and the peak of the device's memory stand beside it. A model in
 training runs forward, backward, the clipping of the gradients and AdamW, under
-torch.autocast. The SDXL models need `pip install diffusers transformers accelerate`."""
+torch.autocast. --compile: the U-Net's blocks are compiled, each kind traced once, in
+the first step. The SDXL models need `pip install diffusers transformers accelerate`."""
 
 import argparse
 import statistics
@@ -176,6 +178,8 @@ def unet(batch):
             args.sdxl, subfolder="unet", torch_dtype=dtype
         )
         model.to(args.device).eval()
+        if args.compile:
+            model.compile_repeated_blocks()
         there = {"device": args.device, "dtype": dtype}
         x = torch.randn(batch, 4, 128, 128).to(**there)
         text = torch.randn(batch, 77, 2048).to(**there)
@@ -240,8 +244,9 @@ def measure(name, batch, args):
             each.append(time.perf_counter() - began)
     kept = [t * 1e3 for t in each[1 + args.warm :]]
     finite = "finite" if out.float().isfinite().all().item() else "NOT FINITE"
+    said = f"{name}-compiled" if args.compile else name
     print(
-        f"{name}\t{args.device}\t{args.cards}\t{args.dtype}\t{batch}"
+        f"{said}\t{args.device}\t{args.cards}\t{args.dtype}\t{batch}"
         f"\t{statistics.median(kept):.2f}\t{min(kept):.2f}\t{max(kept):.2f}"
         f"\t{each[0]:.2f}\t{side.max_memory_allocated() / 2**20:.0f}\t{finite}",
         flush=True,
@@ -259,7 +264,10 @@ def main():
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--warm", type=int, default=4)
     parser.add_argument("--sdxl", default=SDXL, help="the model's name or its folder")
+    parser.add_argument("--compile", action="store_true", help="unet alone")
     args = parser.parse_args()
+    if args.compile and args.names != ["unet"]:
+        parser.error("--compile goes with unet alone")
     if args.device == "tt":
         import komorebi_nn  # noqa: PLC0415
 

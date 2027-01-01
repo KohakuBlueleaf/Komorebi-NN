@@ -23,8 +23,10 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STAGING = "#define KNQ_STAGING_AT (KNQ_CHANNEL_AT + 131072u)"
+# abi.h's KNQ_CHANNEL_AT, where the status page begins with the count of calls done
+DONE_AT = 1 << 20
 # ticks: of the card's clock a microsecond
-NOTES, NOTES_AT, TICKS = 32768, (1 << 20) + 131072, 50.0
+NOTES, NOTES_AT, TICKS = 32768, DONE_AT + 131072, 50.0
 STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
 TIMES = 121  # of the two curves over the step
@@ -105,8 +107,8 @@ def run(folder):
     from diffusion import CLASSES, DiT, flow_loss, update  # noqa: PLC0415
 
     channel = places[0][6]
-    done = ctypes.c_uint32.from_address(channel)
-    ctypes.c_void_p.in_dll(noting, "done").value = channel
+    done = ctypes.c_uint32.from_address(channel + DONE_AT)
+    ctypes.c_void_p.in_dll(noting, "done").value = channel + DONE_AT
     notes = (ctypes.c_uint32 * (4 * NOTES)).from_address(channel + NOTES_AT)
     notes = np.ctypeslib.as_array(notes).reshape(-1, 4)
 
@@ -196,6 +198,26 @@ def kernels():
     return [*session.KERNELS, "send"]
 
 
+def waited_for(number, after):
+    """How many calls before itself each is that a call waits for, a list a call."""
+    return [  # bit k % 32 is call k's
+        [d for d in range(1, 32) if int(bits) >> int((call - d) % 32) & 1]
+        for call, bits in zip(number.astype(np.int64), after, strict=True)
+    ]
+
+
+def started(begun, ended, groups):
+    """When each command had its cores, as komorebi_nn.profile() has it: a card is given
+    a command, which the notes call its begin, while those before it still run."""
+    begun, free = begun.copy(), np.zeros(256)
+    for i in np.argsort(ended, kind="stable"):
+        first, count = int(groups[i]) & 0xFFFF, int(groups[i]) >> 16
+        mine = free[first : first + count]
+        begun[i] = min(max(begun[i], mine.max()), ended[i])
+        mine[:] = ended[i]
+    return begun
+
+
 def write(folder):
     """The step nearest to the median, as docs/images/measured.py holds it."""
     kept = np.load(folder / "timeline.npz")
@@ -204,6 +226,8 @@ def write(folder):
     begun, ended = rows[:, 2] / TICKS, rows[:, 3] / TICKS
     shift = (kept["at"][steps:] - begun[steps:]).max()  # a call begins once it is given
     begun, ended, calls = begun + shift, ended + shift, steps // STEPS
+    waits = waited_for(kept["call"][:steps], kept["after"][:steps])
+    begun[:steps] = started(begun[:steps], ended[:steps], kept["group"])
     spans = [
         ended[k * calls : (k + 1) * calls].max() - kept["marks"][k][0]
         for k in range(STEPS)
@@ -236,14 +260,7 @@ def write(folder):
     gone = np.searchsorted(np.maximum.accumulate(ended), given)
     held = lines - np.where(gone > 0, lines[np.maximum(gone - 1, 0)], 0)
     look = range(FIRST, FIRST + CALLS)
-    number, after = kept["call"][mine].astype(np.int64), kept["after"][mine]
-    waits = [  # the calls that a call waits for: bit k % 32 is call k's
-        [d for d in range(1, 32) if int(after[i]) >> int((number[i] - d) % 32) & 1]
-        for i in range(calls)
-    ]
-    for i, some in enumerate(waits):
-        for d in some:
-            assert i < d or begun[i] >= ended[i - d]  # none starts too early
+    waits = waits[mine]
     cores = kept["group"][mine] >> 16
     # at equal times: calls given and not done, and the memory Python has taken, MB
     ticks = np.linspace(0, whole, TIMES) + zero

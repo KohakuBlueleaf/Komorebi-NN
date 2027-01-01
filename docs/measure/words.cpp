@@ -52,7 +52,10 @@ namespace {
             const auto start = std::chrono::steady_clock::now();
             for (int i = 0; i < times; ++i) {
                 commands.clear();
-                plan_matmul(x, weight, &bias, out, kHiFi3, card, products, commands);
+                plan_matmul(
+                    x, weight, &bias, nullptr, nullptr, {}, out, nullptr, nullptr,
+                    kHiFi2, card, products, commands
+                );
             }
             const std::chrono::duration<double, std::micro> took = (
                 std::chrono::steady_clock::now() - start
