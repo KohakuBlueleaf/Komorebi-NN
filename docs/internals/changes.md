@@ -73,6 +73,8 @@ over: the tinygrad device, the command line tools.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 - **Products of integer matrices.** They are made by the matrix unit, of digits that it sums exactly
   ([how](kernels.md#a-product-of-integers)): 800 x 1,600 by 800 takes 1.2 ms on one card and took 1.7 s. They wrap as before.
+- **`linear_cross_entropy` in chunks.** `batch_chunk_size` bounds its memory; on tt a chunk has at least the rows whose
+  logits fill 64 MB, or all. 1,536 rows asked for two at a time were 16,079 commands.
 
 ## Different from the CPU, on purpose
 

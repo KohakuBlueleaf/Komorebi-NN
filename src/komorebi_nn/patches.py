@@ -5,6 +5,7 @@ and the optimizers' default form. And two lists of devices in libraries.
 
 import functools
 import importlib.util
+import inspect
 import os
 import sys
 
@@ -172,8 +173,31 @@ def _known_to_trainer(module):
 
 
 #: What is changed in a module of a library when a script imports it.
+CHUNK_BYTES = 64 << 20  # of a chunk's logits in fp32
+
+
+def _with_wide_chunks(module):
+    """linear_cross_entropy in chunks goes over the rows, some twenty calls each time.
+    How many rows are asked for only bounds its memory: on tt a chunk has at least as
+    many as CHUNK_BYTES hold, or all."""
+    chunked = module._linear_cross_entropy_batch_chunked_accumulator
+    places = list(inspect.signature(chunked).parameters)
+    at = places.index("batch_chunk_size")
+
+    @functools.wraps(chunked)
+    def accumulate(input, linear_weight, *args, **kwargs):
+        if input.device.type == "tt" and len(args) > at - 2:
+            rows = CHUNK_BYTES // (4 * max(linear_weight.shape[0], 1)) // 32 * 32
+            rows = min(max(rows, 32), input.shape[0])
+            args = (*args[: at - 2], max(args[at - 2], rows), *args[at - 1 :])
+        return chunked(input, linear_weight, *args, **kwargs)
+
+    module._linear_cross_entropy_batch_chunked_accumulator = accumulate
+
+
 LATER = {
     "kernels._internals.layer.kernelize": _known_to_kernels,
+    "torch.nn.modules.linear_cross_entropy": _with_wide_chunks,
     "transformers.training_args": _known_to_trainer,
     "transformers.utils.import_utils": _known_to_have_bf16,
 }
