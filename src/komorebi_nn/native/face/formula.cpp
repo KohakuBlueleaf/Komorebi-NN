@@ -89,8 +89,35 @@ namespace knn::face {
             return all;
         }
 
+        // What an element reads of its row: one value of all the row's, in fp32.
+        using Row = T (*)(const T&);
+
+        const std::map<std::string, Row>& rows() {
+            static const std::map<std::string, Row> all{
+                {"row_sum",
+                 [](const T& x) {
+                     return at::sum(x, {-1}, true, at::kFloat);
+                 }},
+                {"row_mean",
+                 [](const T& x) {
+                     return at::mean(x, {-1}, true, at::kFloat);
+                 }},
+                {"row_max",
+                 [](const T& x) {
+                     return at::amax(x, {-1}, true);
+                 }},
+                {"row_min",
+                 [](const T& x) {
+                     return at::amin(x, {-1}, true);
+                 }},
+            };
+            return all;
+        }
+
         // A formula's steps, those it reads before it. "tensor" and "given" bring the
         // call's tensor and number of that place, "number" a number of the formula's.
+        // What a row's value is made of is a program of its own, whose results are
+        // reduced before the next reads them.
         class Steps {
         public:
             using Written = std::tuple<std::string, std::vector<int>, double>;
@@ -104,6 +131,14 @@ namespace knn::face {
                         line.unary = unaries().at(op);
                     } else if (line.kind == Line::kBinary) {
                         line.binary = binaries().at(op);
+                    } else if (line.kind == Line::kRow) {
+                        line.row = rows().at(op);
+                    }
+                    if (line.kind >= Line::kRow) {
+                        for (const int from : operands) {
+                            line.level = std::max(line.level, lines_.at(from).level);
+                        }
+                        line.level += line.kind == Line::kRow;
                     }
                     lines_.push_back(std::move(line));
                 }
@@ -118,22 +153,121 @@ namespace knn::face {
                 const std::vector<int>& wanted,
                 const std::vector<at::ScalarType>& dtypes
             ) const {
+                std::vector<T> made(lines_.size());  // the rows' values
+                const std::vector<bool> needed = behind(wanted, made);
+                int levels = 0;
+                for (size_t k = 0; k < lines_.size(); ++k) {
+                    levels = std::max(levels, needed[k] ? lines_[k].level : 0);
+                }
+                if (levels > 0 && sizes.empty()) {
+                    throw Error("a row's value needs a tensor with a dimension");
+                }
+                for (int level = 1; level <= levels; ++level) {
+                    make_rows(level, sizes.back(), tensors, numbers, needed, made);
+                }
+                return run(sizes, tensors, numbers, wanted, dtypes, made);
+            }
+
+            // Whether a result reads whole rows.
+            bool reads_rows(const std::vector<int>& results) const {
+                return std::ranges::any_of(results, [&](int k) {
+                    return lines_.at(k).level > 0;
+                });
+            }
+
+        private:
+            // The steps that `wanted` are made of; not those before a row's value that
+            // is made already.
+            std::vector<bool> behind(
+                const std::vector<int>& wanted, const std::vector<T>& made
+            ) const {
                 std::vector<bool> needed(lines_.size());
                 for (const int k : wanted) {
                     needed.at(k) = true;
                 }
                 for (size_t k = lines_.size(); k-- > 0;) {
-                    if (needed[k] && lines_[k].kind >= Line::kUnary) {
+                    if (
+                        needed[k] && lines_[k].kind >= Line::kRow && !made[k].defined()
+                    ) {
                         for (const int from : lines_[k].operands) {
                             needed.at(from) = true;
                         }
                     }
                 }
+                return needed;
+            }
+
+            // The values of a level's rows: what has the same shape by one map.
+            void make_rows(
+                int level,
+                int64_t columns,
+                const std::vector<T>& tensors,
+                const std::vector<double>& numbers,
+                const std::vector<bool>& needed,
+                std::vector<T>& made
+            ) const {
+                std::map<std::vector<int64_t>, std::vector<int>> by_shape;
+                for (size_t k = 0; k < lines_.size(); ++k) {
+                    const Line& line = lines_[k];
+                    if (!needed[k] || line.kind != Line::kRow || line.level != level) {
+                        continue;
+                    }
+                    const Line& of = lines_[line.operands[0]];
+                    if (of.kind == Line::kTensor) {
+                        const T& x = tensors.at(of.operands[0]);
+                        if (
+                            x.dim() > 0 && x.size(-1) == columns &&
+                            x.is_floating_point()
+                        ) {
+                            made[k] = line.row(x);
+                            continue;
+                        }
+                    }
+                    std::vector<int64_t> sizes{1};
+                    const auto parts = behind({line.operands[0]}, made);
+                    for (size_t i = 0; i < lines_.size(); ++i) {
+                        if (parts[i] && made[i].defined()) {
+                            sizes = at::infer_size(sizes, made[i].sizes());
+                        } else if (parts[i] && lines_[i].kind == Line::kTensor) {
+                            const T& x = tensors.at(lines_[i].operands[0]);
+                            sizes = at::infer_size(sizes, x.sizes());
+                        }
+                    }
+                    sizes.back() = columns;
+                    by_shape[sizes].push_back(static_cast<int>(k));
+                }
+                for (const auto& [sizes, some] : by_shape) {
+                    std::vector<int> of;
+                    for (const int k : some) {
+                        of.push_back(lines_[k].operands[0]);
+                    }
+                    const std::vector<at::ScalarType> types(of.size(), at::kFloat);
+                    const auto values = run(sizes, tensors, numbers, of, types, made);
+                    for (size_t i = 0; i < some.size(); ++i) {
+                        made[some[i]] = lines_[some[i]].row(values[i]);
+                    }
+                }
+            }
+
+            // run() where the rows' values are `made`.
+            std::vector<T> run(
+                at::IntArrayRef sizes,
+                const std::vector<T>& tensors,
+                const std::vector<double>& numbers,
+                const std::vector<int>& wanted,
+                const std::vector<at::ScalarType>& dtypes,
+                const std::vector<T>& made
+            ) const {
+                const std::vector<bool> needed = behind(wanted, made);
                 Map m(sizes);
                 std::vector<Value> values(lines_.size());
                 for (size_t k = 0; k < lines_.size(); ++k) {
                     if (needed[k]) {
-                        values[k] = value(m, lines_[k], values, tensors, numbers);
+                        values[k] = (
+                            made[k].defined()
+                                ? m.f(made[k])
+                                : value(m, lines_[k], values, tensors, numbers)
+                        );
                     }
                 }
                 std::vector<T> out;
@@ -144,12 +278,12 @@ namespace knn::face {
                 return out;
             }
 
-        private:
             struct Line {
                 enum Kind : uint8_t {
                     kTensor,
                     kGiven,
                     kNumber,
+                    kRow,
                     kUnary,
                     kBinary,
                     kWhere
@@ -160,6 +294,8 @@ namespace knn::face {
                 double number;
                 Unary unary = nullptr;
                 Binary binary = nullptr;
+                Row row = nullptr;
+                int level = 0;  // the rows' values that stand one behind another to it
             };
 
             static Line::Kind kind_of(const std::string& op) {
@@ -174,6 +310,9 @@ namespace knn::face {
                 }
                 if (binaries().contains(op)) {
                     return Line::kBinary;
+                }
+                if (rows().contains(op)) {
+                    return Line::kRow;
                 }
                 return others.at(op);
             }
@@ -229,7 +368,7 @@ namespace knn::face {
             std::optional<at::ScalarType> dtype;
             Steps full, half;  // half: for bf16 in and out, below HiFi4
             std::vector<int> results;
-            bool several = false;
+            bool several = false, rows = false;  // rows: a result reads whole ones
             int64_t grad = -1;  // its gradient's place among the formulas of graphs
             std::vector<int> learned;  // each tensor's gradient among its results
             std::vector<Steps::Written> written = {};  // `full`, for one who reads it
@@ -434,7 +573,7 @@ namespace knn::face {
             at::IntArrayRef
         );
 
-        template <class F>
+        template <class F, bool rows = false>  // once for each name
         auto& operator_of(const char* name, const char* form) {
             static const auto found = (
                 c10::Dispatcher::singleton().findSchemaOrThrow(name, form).typed<F>()
@@ -457,14 +596,20 @@ namespace knn::face {
                     return steps.run(tensors.vec(), called->numbers);
                 }
                 const at::AutoDispatchBelowADInplaceOrView below;
-                if (steps.several) {
-                    return (
-                        operator_of<Several>("komorebi_nn::formula", "several")
-                            .call(tensors, called->numbers, which)
+                const auto call = [&]<bool rows>(std::bool_constant<rows>) {
+                    const char* const name = (
+                        rows ? "komorebi_nn::formula_rows" : "komorebi_nn::formula"
                     );
-                }
-                return {operator_of<One>("komorebi_nn::formula", "")
-                            .call(tensors, called->numbers, which)};
+                    if (steps.several) {
+                        return (
+                            operator_of<Several, rows>(name, "several")
+                                .call(tensors, called->numbers, which)
+                        );
+                    }
+                    return Tensors{operator_of<One, rows>(name, "")
+                                       .call(tensors, called->numbers, which)};
+                };
+                return steps.rows ? call(std::true_type{}) : call(std::false_type{});
             }
 
             static std::vector<T> backward(
@@ -488,16 +633,23 @@ namespace knn::face {
                 }
                 std::vector<T> made;
                 if (!called.formula) {
-                    made = (
-                        operator_of<Gradients>("komorebi_nn::formula_gradients", "")
-                            .call(
-                                given,
-                                called.numbers,
-                                called.traced->grad,
-                                static_cast<int64_t>(results),
-                                std::vector<int64_t>(wanted.begin(), wanted.end()),
-                                std::vector<int64_t>(places.begin(), places.end())
-                            )
+                    const int64_t which = called.traced->grad;
+                    const auto& call = (
+                        listed().at(which)->rows
+                            ? operator_of<Gradients, true>(
+                                  "komorebi_nn::formula_rows_gradients", ""
+                              )
+                            : operator_of<Gradients>(
+                                  "komorebi_nn::formula_gradients", ""
+                              )
+                    );
+                    made = call.call(
+                        given,
+                        called.numbers,
+                        which,
+                        static_cast<int64_t>(results),
+                        std::vector<int64_t>(wanted.begin(), wanted.end()),
+                        std::vector<int64_t>(places.begin(), places.end())
                     );
                 } else {
                     Formula& grad = *called.formula->grad();
@@ -599,6 +751,7 @@ namespace knn::face {
                 Traced{name_, text_, dtype_, Steps(full), Steps(half), results, several}
             );
             made->written = full;
+            made->rows = made->full.reads_rows(results);
             const std::lock_guard<std::mutex> hold(lock_);
             return traced_.emplace(kinds, made).first->second;
         }
@@ -855,34 +1008,42 @@ namespace knn::face {
     }  // namespace
 
     TORCH_LIBRARY_FRAGMENT(komorebi_nn, m) {
-        const std::vector<at::Tag> map{at::Tag::pointwise};
-        m.def("formula(Tensor[] tensors, float[] numbers, int which) -> Tensor", map);
-        m.def(
-            "formula.several(Tensor[] tensors, float[] numbers, int which) -> Tensor[]",
-            map
-        );
-        m.def(
-            "formula_gradients(Tensor[] tensors, float[] numbers, int which, "
-            "int results, int[] wanted, int[] places) -> Tensor[]",
-            map
-        );
+        // one that reads whole rows is another operator: it is no map
+        for (const std::string name : {"formula", "formula_rows"}) {
+            const std::vector<at::Tag> tags(name == "formula", at::Tag::pointwise);
+            const std::string given = "(Tensor[] tensors, float[] numbers, int which";
+            m.def((name + given + ") -> Tensor").c_str(), tags);
+            m.def((name + ".several" + given + ") -> Tensor[]").c_str(), tags);
+            m.def(
+                (name + "_gradients" + given +
+                 ", int results, int[] wanted, int[] places) -> Tensor[]")
+                    .c_str(),
+                tags
+            );
+        }
     }
 
     TORCH_LIBRARY_IMPL(komorebi_nn, PrivateUse1, m) {
-        m.impl("formula", &first<&in_graph>);
-        m.impl("formula.several", &in_graph);
-        m.impl("formula_gradients", &gradients_in_graph);
+        for (const std::string name : {"formula", "formula_rows"}) {
+            m.impl(name.c_str(), &first<&in_graph>);
+            m.impl((name + ".several").c_str(), &in_graph);
+            m.impl((name + "_gradients").c_str(), &gradients_in_graph);
+        }
     }
 
     TORCH_LIBRARY_IMPL(komorebi_nn, Meta, m) {
-        m.impl("formula", &first<&shapes>);
-        m.impl("formula.several", &shapes);
-        m.impl("formula_gradients", &gradient_shapes);
+        for (const std::string name : {"formula", "formula_rows"}) {
+            m.impl(name.c_str(), &first<&shapes>);
+            m.impl((name + ".several").c_str(), &shapes);
+            m.impl((name + "_gradients").c_str(), &gradient_shapes);
+        }
     }
 
     TORCH_LIBRARY_IMPL(komorebi_nn, AutogradPrivateUse1, m) {
-        m.impl("formula", &first<&learned>);
-        m.impl("formula.several", &learned);
+        for (const std::string name : {"formula", "formula_rows"}) {
+            m.impl(name.c_str(), &first<&learned>);
+            m.impl((name + ".several").c_str(), &learned);
+        }
     }
 
     void bind_formula(py::module_& m) {
@@ -900,8 +1061,9 @@ namespace knn::face {
         });
         made.def("__call__", &Formula::call);
         made.def("entry", &Formula::entry);
-        made.def("several", [](Formula& formula, const std::vector<bool>& kinds) {
-            return formula.traced(kinds)->several;
+        made.def("shape", [](Formula& formula, const std::vector<bool>& kinds) {
+            const Kept one = formula.traced(kinds);
+            return std::make_pair(one->several, one->rows);
         });
     }
 

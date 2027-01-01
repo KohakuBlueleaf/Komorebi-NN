@@ -117,6 +117,20 @@ FORMULAS = {
 }
 
 
+def _row(name):
+    """A row's value as a formula reads it, of a row `columns` long."""
+    of = {"sum": torch.sum, "mean": torch.mean, "max": torch.amax, "min": torch.amin}
+
+    def made(x, columns):
+        whole = x.expand(*x.shape[:-1], columns) if x.dim() else x.expand(columns)
+        return of[name](whole, -1, keepdim=True)
+
+    return made
+
+
+ROWS = {f"row_{name}": _row(name) for name in ("sum", "mean", "max", "min")}
+
+
 def _formula(tensors, numbers, which):
     """A user's formula, step by step as it was traced (formula.py)."""
     lines, results = _C.formula_steps(which)
@@ -129,6 +143,8 @@ def _formula(tensors, numbers, which):
         elif name in ("given", "number"):
             value = numbers[operands[0]] if name == "given" else number
             value = torch.tensor(value, dtype=dtype)
+        elif name in ROWS:
+            value = ROWS[name](values[operands[0]], shape[-1])
         else:
             value = FORMULAS[name](*(values[i] for i in operands))
         values.append(value)
@@ -147,9 +163,15 @@ FORMS = {
     ),
     "aten::linear_backward": _linear_backward,
     "aten::_fused_rms_norm_backward": _rms_norm_backward,
-    "komorebi_nn::formula": lambda *given: _formula(*given)[0],
-    "komorebi_nn::formula.several": _formula,
-    "komorebi_nn::formula_gradients": _formula_gradients,
+    **{
+        f"komorebi_nn::{name}{form}": made
+        for name in ("formula", "formula_rows")
+        for form, made in (
+            ("", lambda *given: _formula(*given)[0]),
+            (".several", _formula),
+            ("_gradients", _formula_gradients),
+        )
+    },
 }
 
 

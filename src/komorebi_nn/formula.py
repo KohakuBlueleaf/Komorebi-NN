@@ -29,7 +29,10 @@ STEPS = {
     *("sigmoid", "silu", "tanh", "erf", "log", "sqrt", "rsqrt", "recip", "relu"),
     *("square", "where", "const", "tensor", "given", "turn_halves", "turn_pairs"),
 }
+#: What a formula reads of the whole row that an element stands in.
+ROWS = ("sum", "mean", "max", "min")
 INSTEAD = {
+    "reduce": "km.row_sum(x), row_mean, row_max and row_min are over its whole row",
     "row": "give the operand with one row: it is broadcast over the others",
     "col": "give the operand with one column: it is broadcast over the others",
     "cast": "the results' types are kernel(..., dtype=)",
@@ -39,6 +42,7 @@ INSTEAD = {
 #: that differs from the last one for a symbol.
 _KERNELS, _NUMBERS = weakref.WeakValueDictionary(), itertools.count()
 SHORT = ("silu", "tanh", "sigmoid", "exp")  # what has a form for bf16
+POSITIVE = ("sigmoid", "exp")  # of these, whose sum is no less exact than they are
 KEEPS = (
     "mul",
     "div",
@@ -70,6 +74,10 @@ class Traced:
     def line(self, node):
         """The number of the step that gives `node`; the same one for equal nodes."""
         kind, attrs = node.kind, node.attrs
+        if kind == "row":
+            return self.put(f"row_{attrs['op']}", [self.line(node.args[0])])
+        if kind == "col" and node.args[0].kind == "row":
+            return self.line(node.args[0])  # it is there for every element as it is
         if kind not in STEPS:
             raise TypeError(
                 f"{self.name}, {node.line}: `{kind}` is not element by element, and a "
@@ -101,7 +109,8 @@ class Traced:
         exact = set()
         for at in reversed(range(len(self.lines))):
             kind, operands, _ = self.lines[at]
-            if at in exact or kind not in KEEPS:
+            sums = kind.startswith("row_") and self.lines[operands[0]][0] in POSITIVE
+            if at in exact or not (kind in KEEPS or sums):
                 exact |= {each for each in operands if kind not in ("tensor", "given")}
         out = list(self.lines)
         for at, (kind, operands, _) in enumerate(self.lines):
@@ -179,20 +188,21 @@ class Formula:
 
 @torch.compiler.assume_constant_result
 def _entry(key, kinds):
-    """The number that graphs have of the kernel `key` for these kinds of inputs, and
-    whether it gives several results."""
+    """The number that graphs have of the kernel `key` for these kinds of inputs,
+    whether it gives several results, and whether it reads whole rows."""
     kernel = _KERNELS[key]
-    return kernel.entry(kinds), kernel._call.several(kinds)
+    return kernel.entry(kinds), *kernel._call.shape(kinds)
 
 
 def _given(key, kinds, values):
     """The operator of a graph that is this call."""
     tensors = [v for v in values if isinstance(v, torch.Tensor)]
     numbers = [float(v) for v in values if not isinstance(v, torch.Tensor)]
-    which, several = _entry(key, kinds)
+    which, several, rows = _entry(key, kinds)
+    call = torch.ops.komorebi_nn.formula_rows if rows else torch.ops.komorebi_nn.formula
     if several:
-        return tuple(torch.ops.komorebi_nn.formula.several(tensors, numbers, which))
-    return torch.ops.komorebi_nn.formula.default(tensors, numbers, which)
+        return tuple(call.several(tensors, numbers, which))
+    return call.default(tensors, numbers, which)
 
 
 def _steps(function, kinds):
