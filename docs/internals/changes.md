@@ -71,6 +71,8 @@ over: the tinygrad device, the command line tools.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
   After its first step a convolution's weight lies on the card as its gradient does, which no script sees.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
+- **Products of integer matrices.** They are made by the matrix unit, of digits that it sums exactly
+  ([how](kernels.md#a-product-of-integers)): 800 x 1,600 by 800 takes 1.2 ms on one card and took 1.7 s. They wrap as before.
 
 ## Different from the CPU, on purpose
 

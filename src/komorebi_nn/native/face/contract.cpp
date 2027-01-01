@@ -5,6 +5,7 @@
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/placing.hpp"
+#include "face/digits.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -58,15 +59,8 @@ namespace knn::face {
                 return;
             }
             if (!a.is_floating_point()) {
-                const T sum = (
-                    at::sum(
-                        a.unsqueeze(-2) * b.mT().unsqueeze(-3),
-                        -1,
-                        false,
-                        out.scalar_type()
-                    )
-                );
-                out.copy_(given(bias) ? sum + *bias : sum);
+                const T more = given(bias) ? *bias : T();
+                out.copy_(integer_product(a, b, more, 1, 1, out.scalar_type()));
                 return;
             }
             settle(
@@ -110,9 +104,16 @@ namespace knn::face {
             std::vector<int64_t> sizes = a.sizes().vec();
             sizes.back() = b.size(-1);
             const auto type = out.scalar_type();
-            if (!out.is_floating_point() || a.size(-1) == 0) {
+            const bool whole = !a.is_floating_point() && !a.is_complex();
+            if (whole && a.size(-1) != 0 && a.scalar_type() == b.scalar_type()) {
                 // Integers take the factors as integers, as torch does.
-                const bool whole = !out.is_floating_point() && !out.is_complex();
+                const T r = (
+                    integer_product(a, b, self, alpha.toLong(), beta.toLong(), type)
+                );
+                fit(out, sizes);
+                return out.copy_(r);
+            }
+            if (!out.is_floating_point() || a.size(-1) == 0) {
                 const S by = whole ? S(alpha.toLong()) : alpha;
                 const S of = whole ? S(beta.toLong()) : beta;
                 const T p = at::matmul(a, b).mul(by);

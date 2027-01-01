@@ -230,6 +230,29 @@ INTEGERS = {
 }
 
 
+@pytest.mark.parametrize("dtype", [torch.int64, torch.int32, torch.int16, torch.uint8])
+def test_products_of_integers_wrap_and_are_exact(dtype):
+    """Large ones are made of digits (native/face/digits.cpp), small ones apart."""
+    info = torch.iinfo(torch.int32 if dtype == torch.int64 else dtype)
+
+    def of(*shape):
+        made = torch.randint(info.min, info.max + 1, shape, dtype=dtype)
+        made.view(-1)[:2] = torch.tensor([info.min, info.max], dtype=dtype)
+        return made
+
+    def held(t):  # an int64 has 32 bits on the card
+        return t.to(torch.int32).to(dtype) if dtype == torch.int64 else t
+
+    for m, k, n in ((8, 8, 8), (160, 160, 160), (150, 170, 130), (40, 3000, 40)):
+        a, b, c = of(m, k), of(k, n), of(m, n)
+        on = [t.to("tt") for t in (a, b, c)]
+        assert torch.equal((on[0] @ on[1]).cpu(), held(a @ b))
+        made = torch.addmm(on[2], on[0], on[1], beta=3, alpha=2).cpu()
+        assert torch.equal(made, held(torch.addmm(c, a, b, beta=3, alpha=2)))
+    a, b = of(3, 130, 140), of(3, 140, 120)
+    assert torch.equal((a.to("tt") @ b.to("tt")).cpu(), held(a @ b))
+
+
 @pytest.mark.parametrize("name", INTEGERS)
 def test_int64_wraps_at_32_bits(name):
     a = torch.tensor([2**31 - 1, -(2**31), 65536, 123456789, -7])

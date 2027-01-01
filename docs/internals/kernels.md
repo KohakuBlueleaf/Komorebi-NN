@@ -975,6 +975,32 @@ second 1.0 to 1.7 times as long and all three 1.0 to 1.3 times, when it was meas
 | 64 x 256, 256 to 1,024 | 136 | 156 | 277 | 117 |
 | 64 x 256, 1,024 to 256 | 154 | 122 | 238 | 124 |
 
+### A product of integers
+
+It has no kernel: the matrix unit multiplies digits (`native/face/digits.cpp`). The unit keeps some ten bits below the
+largest of the 16 products it adds at a time. Products of digits of six bits with a sign, -32 to 31 in bf16, are summed
+without an error at every fidelity, up to 16,384 channels, where the sum reaches 2^24; digits of seven bits are not. So
+LoFi is taken. 32 bits have six digits, 16 three, 8 two, and int64 has 32 bits on the card.
+
+Place p of the result, 2^(6 p), is the sum over t of a's digit p - t times b's digit t. b's digits lie one below the
+other; a's are turned, the last one first, and zeros follow. The channels of every place are then a run of that storage:
+all places are one product whose a is an overlapping view, read as a convolution's rows are. Two products, of the upper
+and the lower places, where there are over 5 x 10^7 pairs of elements: 27 products of digits and not 36. Maps make three
+digits of a tile at once and add up the places; integers lie in rows, so their bits are moved to tiles first, and back.
+
+Few elements, and vectors, are multiplied apart and summed as before (`parts_of`). More than 2,720 channels of 32 bits
+go in pieces. Microseconds a call in a row, one P150A:
+
+| | Apart | Of digits |
+|---|---:|---:|
+| int32, 64 x 64 by 64 | 66 | 95 |
+| int32, 128 x 128 by 128 | 630 | 113 |
+| int32, 256 x 256 by 256 | 4,375 | 180 |
+| int32, 800 x 1,600 by 800 | 1.7 s | 1,157 |
+| int32, 1,024 x 1,024 by 1,024 | - | 1,049 |
+| int16, 1,024 x 1,024 by 1,024 | - | 543 |
+| uint8, 1,024 x 1,024 by 1,024 | - | 312 |
+
 ### Which operand loses a bit at HiFi2
 
 At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the
