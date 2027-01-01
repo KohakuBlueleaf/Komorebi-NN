@@ -6,9 +6,9 @@ import gc
 import weakref
 from types import SimpleNamespace
 
+import pytest
 from komorebi.errors import CardBusy
 
-import pytest
 from komorebi_nn import session
 
 

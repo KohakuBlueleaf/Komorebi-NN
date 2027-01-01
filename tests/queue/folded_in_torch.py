@@ -1,7 +1,8 @@
-"""Views that fold a product's result otherwise, 1024 x w seen as [n, 64, w] and the like,
-against float64 on the CPU: read by calls of each family, and written in part. Their tiles
-are the storage's own only where both heights are whole tiles and the view begins at one.
-Ends with 1 when something is off. Without a card: KOMOREBI_NN_DEVICE=host."""
+"""Views that fold a product's result otherwise, 1024 x w seen as [n, 64, w] and the
+like, against float64 on the CPU: read by calls of each family, and written in part.
+Their tiles are the storage's own only where both heights are whole tiles and the view
+begins at one. Ends with 1 when something is off. Without a card:
+KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import sys

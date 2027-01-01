@@ -1,5 +1,5 @@
-"""One SDXL picture of 1024 x 1024 from noise drawn on the CPU, so that every device starts
-from the same numbers; with --against, how far its pixels are from another's.
+"""One SDXL picture of 1024 x 1024 from noise drawn on the CPU, so that every device
+starts from the same numbers; with --against, how far its pixels are from another's.
 
     python docs/measure/picture.py --device cuda --dtype float32 --out float32.png
     python docs/measure/picture.py --device tt --out card.png --against float32.png
@@ -64,7 +64,8 @@ def main():
         end = time.perf_counter()
         step = np.median(np.diff(ends))
         print(
-            f"{turn} picture {end - start:.2f} s; a step {step * 1e3:.1f} ms; decoding, "
+            f"{turn} picture {end - start:.2f} s; a step {step * 1e3:.1f} ms; "
+            "decoding, "
             f"with its way to the host, {(end - ends[-1]) * 1e3:.0f} ms",
             flush=True,
         )

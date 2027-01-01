@@ -31,8 +31,8 @@ class Local(
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
     """`copy` any strided view, `blocks` and `uneven_blocks` pages made of others, `map`
-    steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax` over
-    them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
+    steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
+    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
     `scan_tiles` running sums, `nonzero` places, `recode` block floats, `pool`
     windows' largest."""
 
@@ -348,8 +348,8 @@ class Local(
 
     @km.handler
     def map(self):
-        """A program of steps on each element of its inputs; command.a1: whole pages that
-        go as they are, from mover to mover."""
+        """A program of steps on each element of its inputs; command.a1: whole pages
+        that go as they are, from mover to mover."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -943,7 +943,9 @@ class Local(
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_scan(movement, block, at, work, drained, freed, rank, size) &&
+            return nn::read_scan(
+                       movement, block, at, work, drained, freed, rank, size
+                   ) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -1195,7 +1197,9 @@ class Local(
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_pool(movement, block, at, work, drained, freed, rank, size) &&
+            return nn::read_pool(
+                       movement, block, at, work, drained, freed, rank, size
+                   ) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[

@@ -41,8 +41,8 @@ def test_random_calls_equal_their_replay(made, cards, seed, first):
 
 @pytest.mark.parametrize("cards", [1, 2])
 def test_the_numbers_go_round_under_a_full_window(made, cards):
-    """As many commands in flight as there can be where the dispatcher's count of 32 bits
-    goes round: it leaves 0 out, and with it a place of its ring."""
+    """As many commands in flight as there can be where the dispatcher's count of 32
+    bits goes round: it leaves 0 out, and with it a place of its ring."""
     probe, library, folder = made
     for seed in range(8):
         queue = builds.simulated(

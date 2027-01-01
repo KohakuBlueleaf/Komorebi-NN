@@ -136,8 +136,9 @@ def times():
     long = torch.randn(1 << 20).to("tt")
     square = torch.randn(1024, 1024).to("tt")
     p = torch.randn(8, 32000).softmax(-1).to("tt")
-    mask, whole = torch.rand(4096, 2048).to("tt") < 0.1, torch.randn(4096, 2048).to(
-        "tt"
+    mask, whole = (
+        torch.rand(4096, 2048).to("tt") < 0.1,
+        torch.randn(4096, 2048).to("tt"),
     )
     listed = {
         "cumsum of 2^20 fp32": lambda: long.cumsum(0),

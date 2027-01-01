@@ -186,9 +186,9 @@ def unet(batch):
             ),
         }
         t = torch.tensor(999.0).to(args.device)
-        return lambda: model(
-            x, t, encoder_hidden_states=text, added_cond_kwargs=more
-        ).sample
+        return lambda: (
+            model(x, t, encoder_hidden_states=text, added_cond_kwargs=more).sample
+        )
 
     return ready
 

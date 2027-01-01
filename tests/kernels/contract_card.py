@@ -98,8 +98,8 @@ def as_floats(words, dtype):
 
 
 def garbage(memory, tensor, rng):
-    """Random numbers in every page of a tensor, so in its padding too; with $NN_TEST_BITS
-    random bits, infinities and NaNs among them."""
+    """Random numbers in every page of a tensor, so in its padding too; with
+    $NN_TEST_BITS random bits, infinities and NaNs among them."""
     pages = memory.lib.nn_pages(memory.words(tensor.words()))
     item = card.WORDS[tensor.dtype]().itemsize
     if os.environ.get("NN_TEST_BITS"):
@@ -440,7 +440,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
 
 
 def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=None):
-    """The weight's gradient of a convolution with a random window, layout and groups."""
+    """The weight's gradient of a convolution of random window, layout and groups."""
     dims = dims or int(rng.integers(1, 4))
     most = most or {1: 200, 2: 40, 3: 14}[dims]
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
@@ -509,7 +509,7 @@ def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=
 
 
 def weight_gradient(x, grad, kernel, stride, before, dilation, sizes):
-    """[O, C, *kernel] in float64: the sums over the pixels of grad times x at each tap."""
+    """[O, C, *kernel] in float64: sums over the pixels of grad times x at each tap."""
     dims = len(kernel)
     out = np.zeros([grad.shape[1], x.shape[1], *kernel])
     for tap in np.ndindex(*kernel):

@@ -1,6 +1,6 @@
-"""Every kernel of the device as one program, so that its handlers share a core's memory:
-the arena, which each command lays out itself, and the tokens. A size is a word of a
-command, never of the build."""
+"""Every kernel of the device as one program, so that its handlers share a core's
+memory: the arena, which each command lays out itself, and the tokens. A size is a word
+of a command, never of the build."""
 
 import komorebi as km
 
@@ -22,7 +22,7 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias, by which mover makes it (an attention's `bias_a`:
+    # Tokens: parts of a, of b; a bias, by its mover (an attention's `bias_a`:
     # a step of keys that mover A read, not a core beside); sums packed, whole (an
     # attention's: a row's state, to be handed on), come; a chunk that compute selected
     # for its row (`words` says that its source tiles are here); what is added; an
@@ -317,7 +317,7 @@ class Kernels(
             if (block.bytes != sizeof(nn::AttentionBackward)) {
                 return false;
             }
-            const nn::AttentionBackward p = *reinterpret_cast<const nn::AttentionBackward*>(at);
+            const auto p = *reinterpret_cast<const nn::AttentionBackward*>(at);
             return nn::bring_backward_rows(
                     movement,
                     p,
@@ -386,7 +386,7 @@ class Kernels(
             if (block.bytes != sizeof(nn::AttentionBackward)) {
                 return false;
             }
-            const nn::AttentionBackward p = *reinterpret_cast<const nn::AttentionBackward*>(
+            const auto p = *reinterpret_cast<const nn::AttentionBackward*>(
                 reinterpret_cast<uint32_t>(block.words)
             );
             return nn::bring_backward_keys(
@@ -784,8 +784,9 @@ class Kernels(
 
     @km.handler(overlay=True)
     def poison(self):
-        """The whole arena set to the command's first word. Gives up where a command before
-        left a buffer in the middle whose places a product takes several at once."""
+        """The whole arena set to the command's first word. Gives up where a command
+        before left a buffer in the middle whose places a product takes several at
+        once."""
         km.cxx(
             """
             #include "../../common/leave.hpp"
