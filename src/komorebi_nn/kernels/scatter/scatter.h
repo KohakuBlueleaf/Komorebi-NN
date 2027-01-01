@@ -22,11 +22,11 @@ namespace nn {
 
     // The block. Update u = l per + i of line l is at place x = index[u] (or [i]) of
     // the line's `size` places; its elements are the source's from u run on. It is cut
-    // into `parts` units of at most 1024 elements (of a row of tiles: its sections; a
-    // short run of dense rows is `run` units of one element).
+    // into `parts` units of at most 1024 elements (of a row of tiles: its sections, of
+    // 32 tiles or fewer; a short run of dense rows is `run` units of one element).
     //
     // The target is cut into groups that are read and written together: a page, or for
-    // kAtRow 32 tiles side by side. Group first_group + g belongs to owner g % owners,
+    // kAtRow the tiles of a section. Group first_group + g belongs to owner g % owners,
     // where it is number g / owners.
     struct Scatter {
         uint32_t target, index, source;      // bank addresses
@@ -35,6 +35,7 @@ namespace nn {
         uint32_t wide;    // tiles of a tile row
         uint32_t height;  // rows of a matrix of tiles
         uint32_t units, parts;
+        uint32_t piece;          // the elements of a unit of a row, but of the last
         uint32_t block, blocks;  // units of a block: block b is sender b % senders'
         uint32_t senders, owners;
         uint32_t first_group, groups;  // of this command
@@ -54,7 +55,8 @@ namespace nn {
         uint8_t shared;    // one index for every line
         uint8_t constant;  // the source is one element
         uint8_t pieces;    // entries a unit becomes at most
-        uint8_t hot;       // senders sum the rows that many of a block's units reach
+        uint8_t hot;       // senders sum so many rows (sections of one), those that
+                           // most of a block's units reach
         uint8_t resident;  // an owner's groups stay in its slots until the end
     };
 
@@ -104,7 +106,7 @@ namespace nn {
 
     // Pack adds rows into sums: of the source for a sender, the first `fresh` of the
     // sums begun; `wide`: of sums that have come, for an owner.
-    constexpr uint32_t kRowsAtOnce = 16;
+    constexpr uint32_t kRowsAtOnce = 32;
 
     struct RowSumJob {
         uint32_t rows;  // 1
@@ -122,15 +124,19 @@ namespace nn {
     constexpr uint32_t kMostBlock = 4096;  // units
     constexpr uint32_t kMostWindow = 5;    // pages
     constexpr uint32_t kMostJobs = 64;
-    constexpr uint32_t kHotRows = 8;   // rows a block is summed into
+    constexpr uint32_t kHotRows = 8;   // rows a block is summed into, and the most
+    constexpr uint32_t kMostHot = 64;  // where sections of a row count as rows
     constexpr uint32_t kHotCount = 4;  // units of a row, to be worth summing
     constexpr uint32_t kHotTable = 256;
-    constexpr uint32_t kShortRun = 8;        // a dense run goes element by element
-    constexpr uint32_t kStageBytes = 16384;  // rows of the source a sender sums
-    constexpr uint32_t kBlocksAtOnce = 8;    // blocks an owner takes in at once
-    constexpr uint32_t kMostSpan = 8;        // groups a block is summed over
-    constexpr uint32_t kSumsAPage = 128;     // entries a group at least, to be summed
-    constexpr uint32_t kPartials = 24;       // sums an owner holds, 32 at most
+    constexpr uint32_t kShortRun = 8;            // a dense run goes element by element
+    constexpr uint32_t kStageBytes = 16384;      // rows of the source a sender sums
+    constexpr uint32_t kPieceBytes = 32768;      // rows of a group read at once
+    constexpr uint32_t kRunsToBegin = 64;        // entries with which an owner whose
+    constexpr uint32_t kElementsToBegin = 1024;  // groups stay begins to add
+    constexpr uint32_t kBlocksAtOnce = 8;        // blocks an owner takes in at once
+    constexpr uint32_t kMostSpan = 8;            // groups a block is summed over
+    constexpr uint32_t kSumsAPage = 128;  // entries a group at least, to be summed
+    constexpr uint32_t kPartials = 24;    // sums an owner holds, 32 at most
     constexpr uint32_t kNoEntry = 0xFFFFFFFFu;  // the key of one merged away
     constexpr uint32_t kFewLines = 8;           // entries a page read by its lines has
     constexpr uint32_t kFewRows = 2;          // rows a group of tiles read by lines has
@@ -144,10 +150,10 @@ namespace nn {
 
     // The arena's fixed places.
     constexpr uint32_t kJobsAt = 512;
-    constexpr uint32_t kCombineAt = kJobsAt + kMostJobs * sizeof(ApplyJob);
+    constexpr uint32_t kCombineAt = kJobsAt + (kMostJobs + 2) * sizeof(ApplyJob);
     constexpr uint32_t kTakenWordsAt = kCombineAt + 64;  // kBlocksAtOnce of them
     constexpr uint32_t kMergeAt = kTakenWordsAt + kBlocksAtOnce * sizeof(Notice);
-    constexpr uint32_t kSumsAt = kMergeAt + 256;  // an owner's sums: keys, places
+    constexpr uint32_t kSumsAt = kMergeAt + 448;  // an owner's sums: keys, places
     constexpr uint32_t kReadAt = 4608;
     // A token for pack: a job's address, with these.
     constexpr uint32_t kSumJob = 1, kForOwner = 2;

@@ -300,8 +300,9 @@ Microseconds a call in a row on a P150A, bf16, random indices, by the walk befor
 | 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
 | 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
-Out of 32,000 rows that lie in rows, bf16, before and now. A weight that is looked up again has a copy that lies so
-([bridge](bridge.md)):
+A scattered row of tiles is a request for every 32 elements: 4,096 rows of 1,024 are 131,072 requests, which eight banks
+serve in some 250 us whatever the cores do, and out of rows they are 4,096. So a table that is looked up again has a copy
+that lies in rows ([bridge](bridge.md)). Out of 32,000 rows that lie so, bf16, before and now:
 
 | Rows | 64 wide | 1,024 | 4,096 |
 |---|---|---|---|
@@ -1711,14 +1712,23 @@ dense target, elements along its last dim, and in tiles whole rows or columns of
 other target is moved to rows of its own and back.
 
 The data go from where the index lies to the core that owns their place in the target. The target is cut into groups
-that are read and written together, a page, or for a matrix in tiles 32 tiles side by side, and a group belongs to one
-core, so no two cores write one page. Every core takes an even share of the updates, in blocks of at most 4,096: mover A
-reads a block's index and, for single elements, its source, sorts the updates by owner and tells every owner with a write
-of 16 bytes. An owner takes its part of every block out of the sender's L1, in the blocks' order, so the updates of a
-place are applied in the order of the index: the last of several puts wins, and a sum's bits are the same every run.
-Then it reads the groups that have updates, pack adds in 32 bits, and mover B writes them. A row of a matrix is read from
-the source by its owner, so it crosses the network once. A block of sums, largest or smallest whose elements crowd at
-most 8 pages is summed by its sender into pages of sums, which cross instead of the updates.
+that are read and written together, a page, or for a matrix in tiles a section of a tile row, and a group belongs to
+one core, so no two cores write one page. A section is 32 tiles side by side, or fewer where that spreads the groups
+over more cores (`section_of`): of the widths with which an owner has at most two groups, the one with the fewest
+tiles for the busiest owner, but none under 3 tiles, as each section of an update is work for its sender. 1,024 rows
+of 8 tiles are 32 groups when whole, and 96 in sections of 3, 3 and 2 tiles. Every core takes an even share of the
+updates, in blocks of at most 4,096: mover A reads a block's index and, for single elements, its source, sorts the
+updates by owner and tells every owner with a write of 16 bytes. An owner takes its part of every block out of the
+sender's L1, in the blocks' order, so the updates of a place are applied in the order of the index: the last of
+several puts wins, and a sum's bits are the same every run. Then it reads the groups that have updates, pack adds in
+32 bits, and mover B writes them. A row of a matrix is read from the source by its owner, so it crosses the network
+once. A block of sums, largest or smallest whose elements crowd at most 8 pages is summed by its sender into pages of
+sums, which cross instead of the updates; so are the rows that most of a block's updates reach, at most 8 of them, or
+64 sections.
+
+Where an owner's groups fit its L1 and its updates come in several rounds, the groups stay there until the end, and pack
+adds the first updates while the next blocks come: an owner reads the rows of one piece, at most 32 KB, while pack adds
+the piece before. A sum of bf16 is so rounded once. For fp32 this is done with at most four groups an owner.
 
 A sender waits only for its two blocks to be taken, and an owner whose memory is full applies what it holds, which needs
 no other core, so nothing waits in a ring. A core leaves once every owner has taken its blocks. A place outside the
@@ -1731,11 +1741,18 @@ counters in the kernels:
 |---|---|---|
 | an embedding's gradient, 4,096 rows of 1,024 bf16 into 32,000 | 610 | pack's adds into the rows, then the reads of their groups |
 | 2^20 numbers into 2^24 places | 1,360 | the per-update work: senders sort, owners chain and apply; DRAM carries 134 MB and is not full |
+| 32,768 rows of 256 bf16 into 1,024 | 830 | 120 to lay the source in rows, 180 until the first updates are with their owners, then pack's adds |
 | 2^20 numbers into one page of them | 1,080 | the senders' partial sums, then the one owner that adds them |
 | 4,096 rows into 65 of the 32,000 | 7,140 | the vector unit of the few cores that own them, about 4 cycles an element added |
 
-Rows that many updates reach are not summed by their senders: a few hot rows, or one, are added one after another by
-their owner (4,096 rows of 1,024 into one row: 13.9 ms).
+Microseconds a call in a row, bf16 in tiles, in groups of 32 tiles whose owner read and added in turns, and now:
+
+| updates | 128 | 1,024 | 4,096 | 8,192 | 32,768 |
+|---|---|---|---|---|---|
+| into 1,024 x 256 | 52, 46 | 127, 89 | 272, 154 | | 1,390, 842 |
+| into 512 x 512 | | | | 1,233, 420 | |
+| into 1,024 x 1,024 | | | | 1,403, 614 | |
+| into 256 x 4,096 | | | 2,438, 965 | | |
 
 `tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
 of the cross entropy with the CPU's, and prints what they cost.

@@ -42,7 +42,7 @@ def case(rng):
     while torch.tensor(shape).prod() > 200000:
         shape[shape.index(max(shape))] = 3
     dtype = TYPES[number(0, 3)]
-    dim, kind = number(0, rank), number(0, 5)
+    dim, kind = number(0, rank), number(0, 6)
     x, many = drawn(rng, shape, dtype), sizes[number(0, len(sizes))]
     whole = [*shape[:dim], many, *shape[dim + 1 :]]
     told = f"{shape} dim {dim} of {many} {str(dtype)[6:]}"
@@ -62,6 +62,14 @@ def case(rng):
             return x.scatter_reduce(dim, a, s, how, include_self=own)
 
         return f"scatter_reduce {how} {own} {told}", reduce, (x, at, src)
+    if kind == 5:  # many rows, most of them into a few
+        high, wide = sizes[number(3, 10)], (96, 256, 300, 1024, 2100)[number(0, 5)]
+        many, few = (70, 1000, 6000)[number(0, 3)], min(high, number(1, 30))
+        at = torch.randint(0, high, (many,), generator=rng)
+        at[: many // 2 * number(0, 2)] %= few
+        x, src = drawn(rng, [high, wide], dtype), drawn(rng, [many, wide], dtype)
+        told = f"{[high, wide]} of {many}, {few} {str(dtype)[6:]}"
+        return f"rows added {told}", lambda x, a, s: x.index_add(0, a, s), (x, at, src)
     at, src = (
         torch.randint(0, shape[dim], (many,), generator=rng),
         drawn(rng, whole, dtype),
@@ -134,6 +142,7 @@ def times():
     some = torch.randint(0, 32000, (4096,)).to("tt")
     few = torch.randint(0, 65, (4096,)).to("tt")
     wide = torch.zeros(1 << 24).to("tt")
+    small = torch.zeros(1024, 256).to("tt", d)
     spread = torch.randint(0, 1 << 24, (1 << 20,)).to("tt")
     crowded = spread % 1024
     listed = {
@@ -142,6 +151,9 @@ def times():
         ),
         "the same, into 65 of its rows": lambda: vocabulary.index_add_(
             0, few, rows[:4096]
+        ),
+        "32768 rows into 1024 x 256": lambda: small.index_add_(
+            0, words % 1024, rows[:, :256]
         ),
         "2^20 numbers added to 2^24 places": lambda: wide.scatter_add_(0, spread, n),
         "2^20 numbers added to one page of them": lambda: wide.scatter_add_(
