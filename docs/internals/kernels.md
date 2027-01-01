@@ -1777,10 +1777,10 @@ Microseconds a call in a row by the dim, fp32, before the target stayed in place
 | call | along the first dim | a middle one | the last |
 |---|---|---|---|
 | gather, all of 64 along the dim, 2^22 elements | 30,570, 670 | 372, 369 | 187, 188 |
-| gather, 8 along it, 2^19 elements | 4,244, 135 | 1,789, 119 | 1,449, 111 |
-| gather, one of 150 classes at 2^19 places | | 5,833, 1,290 | 1,591, 1,595 |
-| put, one of 150 classes at 2^19 places | | 28,943, 2,050 | 3,209, 3,210 |
-| add, all of 64 along the dim, 2^22 elements | 3,574, 3,447 | 3,124, 3,140 | 2,819, 2,823 |
+| gather, 8 along it, 2^19 elements | 4,244, 134 | 1,789, 114 | 1,449, 110 |
+| gather, one of 150 classes at 2^19 places | | 5,833, 1,290 | 1,591, 1,120 |
+| put, one of 150 classes at 2^19 places | | 28,943, 2,030 | 3,209, 3,210 |
+| add, all of 64 along the dim, 2^22 elements | 3,574, 3,415 | 3,124, 3,156 | 2,819, 2,823 |
 | add, 8 along it, 2^19 elements | 1,604, 930 | 1,210, 951 | 957, 957 |
 `tests/queue/scatters_in_torch.py` compares torch's gathers, scatters, index writes and the
 gradient of the cross entropy with the CPU's, and prints what they cost.
