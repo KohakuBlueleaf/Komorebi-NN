@@ -259,6 +259,11 @@ namespace nn::plan {
                 );
             }
         }
+        if (axes.in > INT32_MAX) {
+            throw std::invalid_argument(
+                "a reduction of 2^31 elements or more to one. Reduce one dimension first"
+            );
+        }
         for (View& output : outputs) {
             output = without(output, axes);
         }
@@ -412,12 +417,9 @@ namespace nn::plan {
                 : parts_of(space.groups, space.bundle) * parts_of(space.values, 32)
         );
         const uint32_t cores = space.cores;
-        if (
-            uint64_t(space.groups * space.pages) * cores > UINT32_MAX ||
-            axes.in > INT32_MAX
-        ) {
+        if (uint64_t(space.groups * space.pages) * cores > UINT32_MAX) {
             throw std::invalid_argument(
-                "a reduction of more than 2^31 elements to one"
+                "a reduction of more than 2^32 pages: split the tensor"
             );
         }
 

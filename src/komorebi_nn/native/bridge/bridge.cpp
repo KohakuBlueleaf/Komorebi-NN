@@ -1440,6 +1440,12 @@ namespace knn {
         }
         for (Draw& draw : program.draws) {
             const uint64_t drawn = random_count(out_shape, draw.shares);
+            if (drawn > uint64_t{1} << 33) {
+                throw Error(
+                    std::to_string(drawn) +
+                    " random numbers: a call draws at most 2^33. Split the tensor"
+                );
+            }
             require(
                 draw.offset % 2 == 0 &&
                     (draw.offset >> 1 & 0xFFFFFFFF) + drawn / 2 <= uint64_t{1} << 32,
@@ -1983,6 +1989,25 @@ namespace knn {
             op == ReduceOp::sum || op == ReduceOp::mean || op == ReduceOp::max ||
             op == ReduceOp::min
         );
+        // A card counts fewer than 2^31 elements to a result: of more the innermost
+        // dim goes first.
+        if (
+            shape.count() / out_shape.count() > INT32_MAX &&
+            (terms || op == ReduceOp::prod)
+        ) {
+            int inner = shape.size() - 1;
+            while (!(dims >> inner & 1) || shape[inner] == 1) {
+                --inner;
+            }
+            const uint32_t rest = dims & ~(1u << inner);
+            if (reduced(shape, rest, true).count() < shape.count()) {
+                const DType wide = is_float(dtype) ? DType::fp32 : dtype;
+                const Input part = (
+                    reduce(op, in, 1u << inner, true, wide, correction, false)
+                );
+                return reduce(op, part, dims, keep, dtype, correction, open);
+            }
+        }
         const auto combine = (
             op == ReduceOp::max
                 ? Placement::kMax

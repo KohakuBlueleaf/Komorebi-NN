@@ -164,10 +164,32 @@ namespace knn::face {
             return m.draw(kind, how);
         }
 
-        // self = fn(draws), written through any view.
+        // A draw has so many numbers: its counter's low word does not wrap.
+        constexpr uint64_t kDrawn = uint64_t{1} << 33;
+
+        // self = fn(draws), written through any view; in parts where it has more than a
+        // draw, unless fn reads tensors of self's shape.
         template <class F>
-        T& drawn(T& self, RandomKind kind, const Gen& gen, F fn, bool halves = false) {
-            if (self.numel()) {
+        T& drawn(
+            T& self,
+            RandomKind kind,
+            const Gen& gen,
+            F fn,
+            bool halves = false,
+            bool reads = false
+        ) {
+            if (!reads && Bridge::random_count(dims(self.sizes())) > kDrawn) {
+                const auto sizes = self.sizes();
+                int64_t d = 0;  // the outermost: each part is in one piece
+                while (sizes[d] == 1) {
+                    ++d;
+                }
+                const int64_t half = sizes[d] / 2;
+                T first = self.narrow(d, 0, half);
+                T second = self.narrow(d, half, sizes[d] - half);
+                drawn(first, kind, gen, fn, halves);
+                drawn(second, kind, gen, fn, halves);
+            } else if (self.numel()) {
                 Map m(self.sizes());
                 m.to(self, fn(m, draw(m, kind, gen, halves)));
                 m.run();
@@ -229,7 +251,7 @@ namespace knn::face {
                 return z * m.f(std) + m.f(mean);
             };
             const bool halves = held_as(out.scalar_type()) == DType::bf16;
-            return drawn(out, RandomKind::normal, gen, spread, halves);
+            return drawn(out, RandomKind::normal, gen, spread, halves, true);
         }
 
         T normal_tensors(const T& mean, const T& std, Gen gen) {
@@ -303,9 +325,10 @@ namespace knn::face {
         }
 
         T& bernoulli_tensor_(T& self, const T& p, Gen gen) {
-            return drawn(self, RandomKind::uniform, gen, [&](Map& m, Value u) {
+            const auto below = [&](Map& m, Value u) {
                 return u < m.f(p);
-            });
+            };
+            return drawn(self, RandomKind::uniform, gen, below, false, true);
         }
 
         T& bernoulli_out(const T& p, Gen gen, T& out) {

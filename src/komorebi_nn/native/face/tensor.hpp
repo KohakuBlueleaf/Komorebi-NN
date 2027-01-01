@@ -58,6 +58,9 @@ namespace knn::face {
     void open_bridge(std::unique_ptr<Device> device, int64_t split_from);
     // Waits for every call, then closes the device.
     void close_bridge();
+    // In a forked child: the open device stays its parent's, whose threads and card it
+    // has not. It is no longer open here and nothing of it is freed. Whether one was.
+    bool leave_bridge();
 
     // Raises, naming it, for an integer that 32 bits do not hold.
     void check_fits(int64_t v);
@@ -86,9 +89,13 @@ namespace knn::face {
     // The storage holds `bytes`; what it held stays, 0 frees it.
     void resize_storage(c10::StorageImpl* storage, size_t bytes);
 
+    // OutOfMemory where the cards together have not the memory for `count` elements: a
+    // result is asked for before its values are planned, or computed on the host.
+    void check_room(int64_t count, at::ScalarType dtype);
     // A new tt tensor: with nothing written, or holding `t`, whose base is a tensor of
-    // its own.
+    // its own. blank() checks its room, unchecked() not.
     at::Tensor blank(at::IntArrayRef sizes, at::ScalarType dtype);
+    at::Tensor unchecked(at::IntArrayRef sizes, at::ScalarType dtype);
     at::Tensor make(const Input& t, at::ScalarType dtype);
     // The same in another shape of t's count.
     at::Tensor make(const Input& t, at::IntArrayRef sizes, at::ScalarType dtype);

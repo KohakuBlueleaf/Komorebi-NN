@@ -4,6 +4,7 @@
 
 #include <ATen/ExpandUtils.h>
 #include <ATen/MemoryOverlap.h>
+#include <ATen/native/TensorFactories.h>
 #include <ATen/native/TypeProperties.h>
 #include <ATen/ops/_reshape_alias_native.h>
 #include <ATen/ops/_to_copy_native.h>
@@ -284,6 +285,11 @@ namespace knn::face {
             const std::optional<at::Device>& device,
             bool lower
         ) {
+            const int64_t below = (
+                at::native::get_tril_size(rows, columns, lower ? offset : offset - 1)
+            );
+            const int64_t count = lower ? below : rows * columns - below;
+            check_room(2 * count, dtype.value_or(at::kLong));
             const T host = (
                 lower
                     ? at::tril_indices(rows, columns, offset, at::kLong)

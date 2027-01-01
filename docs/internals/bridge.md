@@ -374,7 +374,7 @@ The cards hold six: bf16, fp32, i32, u8, bfp8, bfp4. The torch side holds the ot
 | `int64` | i32 | a value outside -2147483648 .. 2147483647, uploaded or as a scalar, raises, naming it; arithmetic wraps at 32 bits |
 | `int16` `int8` | i32 | wrapped at their own width after each operation |
 | `uint8` `bool` | u8 | |
-| `float16` | bf16 | 8 significant bits for 11; one warning a process |
+| `float16` | bf16 | 8 significant bits for 11; one warning a process. `torch.autocast("tt")` takes it as bf16, its default, without one |
 | `float64` | fp32 | 24 significant bits for 53; one warning a process |
 | `complex64` | fp32 pairs | |
 

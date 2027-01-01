@@ -515,6 +515,14 @@ namespace nn::plan {
             }
         }
         const int64_t turns = sizes[d];
+        // past 2^31 elements it may be the count that fails: no end, or a command each
+        const bool far = std::max(from.store.count(), to.store.count()) > INT32_MAX;
+        if (turns == 1 || (far && turns > 4096)) {
+            throw std::invalid_argument(
+                "a move in a tensor of 2^31 elements or more that the kernels cannot "
+                "count. Split the tensor"
+            );
+        }
         sizes[d] = 1;
         for (int64_t i = 0; i < turns; ++i) {
             plan_move(sizes, from, to, card, commands, pick);

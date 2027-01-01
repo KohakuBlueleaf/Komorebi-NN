@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 
 from komorebi_nn import _C
-from komorebi_nn.device import memory_stats, synchronize  # noqa: F401
+from komorebi_nn.device import in_bad_fork, memory_stats, synchronize  # noqa: F401
 
 
 def is_available():
@@ -26,8 +26,8 @@ def is_initialized():
 
 
 def _is_in_bad_fork():
-    """False: nothing here breaks in a forked process that opens its own cards."""
-    return False
+    """True in a forked child of a process that had opened the cards."""
+    return in_bad_fork()
 
 
 def device_count():
