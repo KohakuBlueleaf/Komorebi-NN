@@ -539,10 +539,12 @@ taps and channels, and a's rows for a tap are other rows of its storage, which t
 by a table the planner made. No line of the kernels asks which of the two it runs. An operand the
 movers cannot read this way is copied by a move first.
 
-Many matrices of few rows lie dense, and a product reads and writes tiles. By one matrix b all their rows are one matrix
-(`rows_together`), for dense rows lie the same however they are parted: 8,192 x 8 go through tiles as 65,536 rows and
-not as 8,192 tile rows a quarter full. One card, bf16, us before and after: 8,192 x 8 x 1,280 to 320 4,826 and 1,769,
-2,048 x 8 x 640 to 640 934 and 374, 512 x 7 x 7 x 64 to 64 187 and 69, 256 x 1 x 4,096 to 1,024 625 and 76.
+Many matrices of few rows would lie dense, and a product works in tiles. By one matrix b all their rows are one matrix:
+the bridge gives the planner `[8 n, c]` for `[n, 8, c]` (`Bridge::folds`), the result is made so, in tiles, and seen as it
+was asked for, and what reads it finds full tiles. x's gradient is such a product too, and the weight's one of all rows.
+One card, bf16, us before and after: 8,192 x 8 x 1,280 to 320 4,826 and 1,505, 2,048 x 8 x 640 to 640 934 and 250,
+512 x 7 x 7 x 64 to 64 187 and 47, 256 x 1 x 4,096 to 1,024 625 and 64. Where two cards part the rows each folds its own
+and the result lies dense. Matrices with a b each stay as they are.
 
 - Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
@@ -772,9 +774,7 @@ two reads and the write of a map. `plus` has the result's shape and is bf16 or f
   result is rounded once, where a product and a map round twice: at HiFi2 the error against float64
   is 0.0029 of the result for 0.0032, at HiFi4 0.0017 for 0.0022.
 - `plus` has to lie as the result does. Where it does not, the planner copies it first. Of 198 sums that 51 models
-  make behind a product or a convolution, 172 were sooner as one call, the permuted ones among them, by up to 6 times.
-- Not so where the result lies dense: made in tiles, it is moved after the product, and `plus` would be before it, while
-  a map reads both as they lie. So a graph leaves such a sum to a map (`_lies_dense` in `compiled.py`).
+  make behind a product or a convolution, 182 are sooner as one call, the permuted ones among them, by up to 6 times.
 - The result may be written over `plus`: a page of it is read by the core that later writes it.
 - A product without `plus` takes what it took before.
 

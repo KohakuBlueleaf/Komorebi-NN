@@ -698,6 +698,11 @@ namespace knn {
             Placement at,
             std::array<bool, 3> wanted
         );
+        // Whether a product of `a` by one matrix of n columns is made of all rows as one
+        // matrix: its result, matrices of few rows, would lie dense.
+        bool folds(const Input& a, int64_t n, DType dtype) const;
+        // The rows [.., n] of `in` as one matrix, by a copy where they lie otherwise.
+        Input rows_of(const Input& in);
         // The end of a product a b into `out`: with the sums of a's rows where they are
         // `asked` for and sooner made so.
         Ending summing(

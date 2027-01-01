@@ -40,8 +40,7 @@ small value that is broadcast is made by itself, not once more for each element.
   memory for longer.
 - **A product or a convolution makes a sum** where one add alone reads its result: `x + linear(y)` is one call that adds
   x to its own sums in float32. The other term has the result's shape, not a broadcast one. Views and permutations
-  between the product and the add are undone on the other term, and a factor of exactly 1 is taken out. A product whose
-  result lies dense, matrices of few rows, leaves the sum to a map ([why](kernels.md#a-product-that-adds-a-tensor)).
+  between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
 - **A weight's gradient** that only a cast to float32 reads, as under autocast, is made in float32: a product and a
   convolution over images have summed it so. Written as bf16 first it would be rounded once more, for one command more.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and

@@ -14,7 +14,6 @@
 #include <unistd.h>
 
 #include "bridge/card/device.hpp"
-#include "bridge/card/pages.hpp"
 #include "bridge/hints.hpp"
 #include "bridge/host/host.hpp"
 #include "bridge/numerics.hpp"
@@ -619,10 +618,6 @@ namespace knn::face {
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
         m.def("matmul_plus", &matmul_plus, free);
-        m.def("lies_in_tiles", [](const std::vector<int64_t>& sizes, at::ScalarType type) {
-            const Dims shape(sizes.begin(), sizes.end());
-            return layout_on_cards(held_as(type), shape) == Layout::tile;
-        });
         m.def("asserted", &asserted, free);
         m.def("linear_gradients", &linear_gradients, free);
         m.def(
