@@ -304,7 +304,15 @@ namespace knn {
         Dims sizes, strides;
         int64_t offset = 0;
 
-        bool operator==(const View&) const = default;
+        // The same elements in the same order. The stride of a dim of one element is
+        // not asked: no element is a step away, and torch has it as it came about.
+        bool operator==(const View& o) const {
+            bool same = sizes == o.sizes && offset == o.offset;
+            for (int i = 0; same && i < sizes.size(); ++i) {
+                same = sizes[i] == 1 || strides[i] == o.strides[i];
+            }
+            return same;
+        }
 
         static View whole(const Dims& shape) {
             return {shape, shape.strides(), 0};

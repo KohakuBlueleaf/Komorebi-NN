@@ -54,6 +54,7 @@ def _copied(over, value, non_blocking=False):
 #: to be a copy, which does as well, since nothing here writes through a view.
 CALLED = {
     torch.ops.aten.view.default: torch.reshape,
+    torch.ops.aten._unsafe_view.default: torch.reshape,
     torch.ops.aten.copy.default: _copied,
 }
 
@@ -732,9 +733,20 @@ def _undone(graph, plus, through):
     return plus
 
 
+def _lies_dense(product, dtype):
+    """Whether `product`'s result lies in rows: many matrices of few rows each."""
+    sizes = product.meta["val"].shape
+    whole = all(isinstance(size, int) for size in sizes)  # a symbol says nothing
+    return whole and not _C.lies_in_tiles(list(sizes), dtype)
+
+
 def _with_sum(product, dtype):
     """The call that makes `product` and adds to it, as a function, and its arguments
-    around the tensor that is added; None: it has none."""
+    around the tensor that is added; None: it has none. A product is made in tiles: for
+    one that lies dense a term would be brought into tiles first, and a map reads it as
+    it lies."""
+    if product.target in (LINEAR, BMM) and _lies_dense(product, dtype):
+        return None
     if product.target is LINEAR:
         x, weight, bias = (*product.args, None)[:3]
         if x.meta["val"].dim() < 2 or weight.meta["val"].dim() != 2:

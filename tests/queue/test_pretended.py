@@ -497,6 +497,12 @@ ENDS = """
     def rotated(x, c, s):
         a, b = x.chunk(2, -1)
         return x * c + torch.cat((-b, a), -1) * s
+    for images in (1, 2):  # the stride of one image says nothing
+        q, c = of(images, 300, 512).view(images, 300, 8, 64), of(1, 300, 1, 64)
+        kinds = given(lambda q, c, s: rotated(q, c, s).transpose(1, 2), q, c, c)
+        assert kinds == [MAP], (images, kinds)
+        kinds = given(rotated, q.transpose(1, 2), c.transpose(1, 2), c.transpose(1, 2))
+        assert kinds == [MAP], (images, kinds)
     w, half = of(64), of(512)
     for rows in (256, 300):
         x, shift = of(2, rows, 512), of(1, 512)
@@ -526,7 +532,58 @@ ENDS = """
 """
 
 
+# Matrices of few rows lie dense: by one weight they are one matrix, here of 128 tile
+# rows, and not 512 of a tile each.
+SHORT = """
+    import pretended
+    import torch.nn.functional as F
+    PRODUCT = 5
+    def block(call, *tensors):
+        for _ in range(2):
+            torch.tt.synchronize()
+            pretended.GIVEN.clear()
+            pretended.BLOCKS = []
+            call(*tensors)
+            torch.tt.synchronize()
+        kinds = [handler for handler, _ in pretended.GIVEN]
+        assert kinds.count(PRODUCT) == 1, kinds
+        return pretended.BLOCKS[kinds.index(PRODUCT)]
+    of = lambda *shape: torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    w, b = of(96, 64), of(96)
+    for lead in ((512, 8), (64, 8, 8), (8, 64, 8)):
+        x = of(*lead, 64)
+        plain, short = block(F.linear, of(4096, 64), w, b), block(F.linear, x, w, b)
+        turned = block(F.linear, x.transpose(0, 1).contiguous().transpose(0, 1), w, b)
+        for other in (short, turned):  # all but where its operands lie
+            assert len(other) == len(plain), lead
+            assert sum(p != q for p, q in zip(plain, other)) <= 4, lead
+"""
+
+
+# The pixels of a video's frames follow one another in whole tiles: seen as one image
+# they are read where they lie.
+FRAMES = """
+    import torch.nn.functional as F
+    from pretended import GIVEN
+    of = lambda *shape: torch.zeros(*shape, device="tt", dtype=torch.bfloat16)
+    w, along = of(64, 64, 1, 1), of(64, 64, 3, 1, 1)
+    images = F.conv2d(of(16, 64, 16, 16), w)
+    for call in (
+        lambda video: F.conv3d(video, along, padding=(1, 0, 0)),
+        torch.compile(lambda video: video + F.conv3d(video, along, padding=(1, 0, 0))),
+    ):
+        for _ in range(3):
+            torch.tt.synchronize()
+            GIVEN.clear()
+            call(images.view(2, 8, 64, 16, 16).transpose(1, 2))
+            torch.tt.synchronize()
+        assert [handler for handler, _ in GIVEN] == [5], GIVEN
+"""
+
+
 SCRIPTS = [
+    SHORT,
+    FRAMES,
     HALVES,
     ENDS,
     HEADS,

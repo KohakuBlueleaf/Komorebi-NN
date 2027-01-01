@@ -981,7 +981,8 @@ namespace knn {
         const char* name,
         std::initializer_list<const Operand*> inputs,
         const Tensor& out,
-        const ProductPlanner& plan
+        const ProductPlanner& plan,
+        bool together
     ) {
         constexpr size_t kMostPlans = 1024;
         const Operand whole(out, cards());
@@ -1007,7 +1008,11 @@ namespace knn {
                 for (const Operand* in : inputs) {
                     views.push_back(in->base ? see(*in, true) : plan::View{});
                 }
-                const plan::View to = see(whole);
+                plan::View to = see(whole);
+                if (together && to.store.count() != 0) {
+                    const int64_t n = to.store.width();
+                    to.store.shape = {to.store.count() / n, n};
+                }
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
                     return plan(c, views, tiles, phases(), at, products_[c], commands);
                 });
@@ -1132,13 +1137,32 @@ namespace knn {
     ) {
         const Operand totals(end.totals, cards());
         const Operand &two = formed.gate, &two_bias = formed.gate_bias;
+        // Dense rows lie as they do whatever matrices they are parted in: by one matrix
+        // b they are one, or each short one would take tiles of its own.
+        const bool together = (
+            b.shape.size() == 2 && out.layout == Layout::row && out.shape.size() > 2 &&
+            (!end.scale || end.scale.shape.count() == end.scale.shape.back())
+        );
         product(
             "matmul",
             {&a, &b, &bias, &plus, &two, &two_bias, &totals, &end.scale},
             out,
-            [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
+            [&](
+                int,
+                const auto& in,
+                const auto& to,
+                auto fidelity,
+                const auto& at,
+                auto& products,
+                auto& commands
+            ) {
+                plan::View from = in[0], more = in[3];
+                if (together) {
+                    from = plan::rows_together(from, at, commands);
+                    more = plus.base ? plan::rows_together(more, at, commands) : more;
+                }
                 const plan::View* row = bias.base ? &in[2] : nullptr;
-                const plan::View* sum = plus.base ? &in[3] : nullptr;
+                const plan::View* sum = plus.base ? &more : nullptr;
                 const plan::Gate gate{
                     two.base ? &in[4] : nullptr, two_bias.base ? &in[5] : nullptr
                 };
@@ -1146,7 +1170,7 @@ namespace knn {
                 const plan::View* scale = end.scale.base ? &in[7] : nullptr;
                 return (
                     plan::plan_matmul(
-                        in[0],
+                        from,
                         in[1],
                         row,
                         sum,
@@ -1156,10 +1180,13 @@ namespace knn {
                         line,
                         scale,
                         fidelity,
-                        at...
+                        at,
+                        products,
+                        commands
                     )
                 );
-            }
+            },
+            together
         );
     }
 
@@ -1272,7 +1299,9 @@ namespace knn {
                     one.placement == two.placement && one.base.shape == two.base.shape
                 );
                 for (size_t c = 0; c < one.views.size() && is; ++c) {
-                    is = one.views[c].strides == two.views[c].strides;
+                    View there = two.views[c];
+                    there.offset = one.views[c].offset;
+                    is = one.views[c] == there;
                 }
                 return is;
             };

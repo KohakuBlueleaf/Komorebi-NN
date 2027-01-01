@@ -76,6 +76,8 @@ view of it that has the asked shape.
   (`laid_as`), are not of this rule: they ask where a value is, not in what order.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,
   seen as [N, C, H, W]. Its tiles are full whatever the width, and flattening the pixels for attention is a view.
+  Images of whole tiles of pixels go on from one into the next, so the frames of a video are read as one image where
+  they lie (`in_pixel_rows`).
   `map` and `concat` give an image in this form where the operand they follow has it. So does a `map` of [N, C] over
   all pixels, the gradient of a mean, where no operand is as large as the result (`over_pixels`): the branches' gradients
   are added to it in place, and would each be turned into its order. A tensor torch marks `channels_last` is stored so

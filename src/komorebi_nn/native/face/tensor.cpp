@@ -753,8 +753,8 @@ namespace knn::face {
 
     bool lies_as(const at::Tensor& a, const at::Tensor& b) {
         if (
-            a.scalar_type() != b.scalar_type() || a.sizes() != b.sizes() ||
-            a.strides() != b.strides() || !fills(a) || !fills(b)
+            a.scalar_type() != b.scalar_type() || !(view_of(a) == view_of(b)) ||
+            !fills(a) || !fills(b)
         ) {
             return false;
         }

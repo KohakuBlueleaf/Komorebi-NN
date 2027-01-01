@@ -310,7 +310,9 @@ namespace knn {
             }
             pixels *= sizes[d];
         }
-        return base[n - 2] % pixels == 0;
+        // matrices of whole tiles go on into the next: frames seen as one image
+        const int64_t rows = base[n - 2];
+        return rows % pixels == 0 || (pixels % rows == 0 && rows % 32 == 0);
     }
 
     bool over_pixels(std::span<const Input> inputs, const Dims& shape) {
@@ -707,18 +709,6 @@ namespace knn {
     bool overlap(const View& a, const View& b) {
         const Reach x = reach(a, a.offset, ~0u), y = reach(b, b.offset, ~0u);
         return x.low <= y.high && y.low <= x.high;
-    }
-
-    bool same_places(const View& a, const View& b) {
-        if (!(a.sizes == b.sizes) || a.offset != b.offset) {
-            return false;
-        }
-        for (int i = 0; i < a.sizes.size(); ++i) {
-            if (a.sizes[i] != 1 && a.strides[i] != b.strides[i]) {
-                return false;
-            }
-        }
-        return true;
     }
 
     Rounds rounds_of(const View& view) {

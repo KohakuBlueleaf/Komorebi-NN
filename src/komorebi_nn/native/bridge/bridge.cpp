@@ -1674,7 +1674,7 @@ namespace knn {
                         apart ||
                         !(
                             same_tensor(in.base, into[k].base)
-                                ? same_places(in.view, into[k].view) ||
+                                ? in.view == into[k].view ||
                                     !overlap(in.view, into[k].view)
                                 : false
                         )

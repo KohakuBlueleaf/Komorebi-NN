@@ -149,6 +149,35 @@ def test_a_mask_made_of_positions(but, trains, floats, monkeypatch):
         assert bool(is_causal) == (but is None)
 
 
+LIKE = {
+    "new_zeros": lambda x: x.new_zeros((8, 8)),
+    "new_full": lambda x: x.new_full((8, 8), 2, dtype=torch.float32),
+    "zeros_like": lambda x: torch.zeros_like(x[0]),
+    "ones_like": lambda x: torch.ones_like(x[0], dtype=torch.bfloat16),
+}
+
+
+@pytest.mark.parametrize("name", LIKE)
+def test_a_mask_of_shifted_windows_is_made_once(name, monkeypatch):
+    """Of x it takes the type alone, so it is the same at every call."""
+
+    def call(x):
+        mask, count = LIKE[name](x), 0
+        for rows in (slice(0, -4), slice(-4, -2), slice(-2, None)):
+            for columns in (slice(0, -4), slice(-4, -2), slice(-2, None)):
+                mask[rows, columns] = count
+                count += 1
+        mask = mask.view(2, 4, 2, 4).permute(0, 2, 1, 3).reshape(4, 16)
+        apart = mask.unsqueeze(1) != mask.unsqueeze(2)
+        return x.reshape(-1, 4, 4, 4).sum((-1, -2)) + apart.float().mean((1, 2))
+
+    x = torch.randn(4, 8, 8, device="tt")
+    ours, (graph,) = graphs_of(call, x, monkeypatch=monkeypatch)
+    assert torch.allclose(ours, call(x), atol=1e-5)
+    called = {getattr(n.target, "__name__", "").split(".")[0] for n in graph.nodes}
+    assert not called & {"slice_scatter", "fill", "ne", "mean"}, called
+
+
 def test_what_a_script_gets_is_its_own():
     def call(x):
         steps = torch.arange(64, device=x.device) * 2.0

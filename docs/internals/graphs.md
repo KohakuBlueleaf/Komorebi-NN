@@ -29,7 +29,8 @@ For each node of the graph the list has the commands it became, its operands' ty
 A map that reads what another map has just made continues its program (`native/bridge/joined.hpp`): the result between
 them is not written when nobody else reads it, and is a second result of the one command when somebody does. While a
 graph is recorded a map is held back until another kind of call reads it. The formulas are the operators' own. Joined
-are maps whose results have the same places in the same pages, up to 8 inputs, 4 results and what a program holds; a
+are maps whose results have the same places in the same pages (the stride of a dim of one element, a batch of one
+image, is not asked: `View::operator==`), up to 8 inputs, 4 results and what a program holds; a
 small value that is broadcast is made by itself, not once more for each element.
 
 - **A sum or a mean ends a program** when it alone reads what the maps before it make: the elements are summed as they
@@ -39,7 +40,8 @@ small value that is broadcast is made by itself, not once more for each element.
   memory for longer.
 - **A product or a convolution makes a sum** where one add alone reads its result: `x + linear(y)` is one call that adds
   x to its own sums in float32. The other term has the result's shape, not a broadcast one. Views and permutations
-  between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
+  between the product and the add are undone on the other term, and a factor of exactly 1 is taken out. A product whose
+  result lies dense, matrices of few rows, leaves the sum to a map ([why](kernels.md#a-product-that-adds-a-tensor)).
 - **A weight's gradient** that only a cast to float32 reads, as under autocast, is made in float32: a product and a
   convolution over images have summed it so. Written as bf16 first it would be rounded once more, for one command more.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
@@ -94,11 +96,12 @@ small value that is broadcast is made by itself, not once more for each element.
 - **A division by a number** is a product with its reciprocal: by a power of two anywhere, which is exact, and by
   another number where the result ends in a bf16 as above or in the argument of such a function.
 - **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
-  to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
-  do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is
-  made once a run. A mask made so that proves to be causal becomes `is_causal`. transformers builds one under
-  torch.compile from the positions, since it cannot read there that they are 0, 1, 2, ..: for a Llama of 4 layers,
-  1,024 wide, with 2 x 1,024 tokens, 7.1 ms instead of 11.0, and eager's 10.5.
+  to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. `x.new_zeros(..)` and
+  `zeros_like(x)` need of x its type alone, so the mask of shifted windows that Swin writes part by part is made once.
+  It ends with the device, as weights do: a function compiled before `mesh()` opens other cards is compiled again. A
+  call that stands twice in the graph is made once a run. A mask made so that proves to be causal becomes `is_causal`.
+  transformers builds one under torch.compile from the positions, since it cannot read there that they are 0, 1, 2,
+  ..: for a Llama of 4 layers, 1,024 wide, with 2 x 1,024 tokens, 7.1 ms instead of 11.0, and eager's 10.5.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.

@@ -155,10 +155,8 @@ namespace knn {
     // `t`, made in `order`, seen in the plain one.
     Input seen(const Tensor& t, const Dims& order);
 
-    // Whether two views of one tensor may share an element; read the same ones in
-    // order.
+    // Whether two views of one tensor may share an element.
     bool overlap(const View& a, const View& b);
-    bool same_places(const View& a, const View& b);
 
     // Rounds in which each element of a view's base is met once at most: `count` of
     // them, round k every count-th index of `dim` from k on. Of the first dim that may
