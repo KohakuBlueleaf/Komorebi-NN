@@ -1,17 +1,12 @@
 """docs/images/ahead-{light,dark}.svg: a training step in time: Python, the calls that
-are given and not done, the cores, the memory; 31 calls of it; ten of them with what
-they wait for. python docs/images/ahead.py"""
+are given and not done, the cores, the memory; 31 calls of it.
+python docs/images/ahead.py"""
 
 import measured
 from card import (
     BOX_X,
     FAMILY,
     RIGHT,
-    Frag,
-    card_tiles,
-    code_rows,
-    core_at,
-    lines,
     panel_frame,
     width,
     write_panels,
@@ -23,10 +18,6 @@ END = RIGHT - 14
 X = LEFT + 74  # where time begins
 X280 = "w"
 FIRST = 62  # the number of CLOSER's first call in the step
-SHORT = {
-    "_scaled_dot_product_fused_attention_overrideable": "attention",
-    "native_layer_norm": "layer_norm",
-}
 
 
 def lane(s, y, high, name, note=None):
@@ -112,7 +103,7 @@ def panel_step(s, y):
 def rows_of(calls):
     """A lane for each call, the lowest that is free."""
     free, out = [], []
-    for *_, begun, ended in calls:
+    for *_, begun, ended, _ in calls:
         for row, until in enumerate(free):
             if begun >= until - 1:
                 free[row] = ended
@@ -181,19 +172,19 @@ def panel_spent(s, y):
 def panel_calls(s, y):
     """Each call's way from Python's line to its kernel."""
     c, calls = s.c, measured.CLOSER
-    long = max(end for *_, end in calls)
+    long = max(call[4] for call in calls)
     scale = (END - X) / long
     order = sorted(range(len(calls)), key=lambda i: calls[i][3])
     lanes = dict(zip(order, rows_of([calls[i] for i in order]), strict=True))
     count, high = max(lanes.values()) + 1, 25
     height = 176 + count * high - 20
-    said = f"{len(calls)} calls closer: what does not wait runs beside the others"
+    said = f"{len(calls)} calls closer: given at once, run one behind the other"
     panel_frame(s, y, height, said, f"calls {FIRST} to {FIRST + 30}", X280)
     python, cores = y + 44, y + 118
     lane(s, python, 22, "Python")
     lane(s, cores, count * high, "cores")
     shown = range(measured.WAITS[0][0], measured.WAITS[-1][0] + 1)
-    for i, (_, letter, given, begun, ended) in enumerate(calls):
+    for i, (_, letter, given, begun, ended, _) in enumerate(calls):
         hue = FAMILY[LETTER[letter]]
         x, b, e = (X + t * scale for t in (given, begun, ended))
         ry = cores + lanes[i] * high
@@ -214,136 +205,6 @@ def panel_calls(s, y):
     return height
 
 
-def panel_waits(s, y):
-    """Ten calls: their lines of the list, what they wait for, and when they run."""
-    c = s.c
-    each, table = 22, y + 60
-    height = 62 + each * len(measured.WAITS) + 192
-    said = "X280 1 starts a call when the calls it names are done"
-    panel_frame(s, y, height, said, "queue/thread/queue.c", X280)
-    time, skipped = LEFT + 442, (1330, 4200)  # us in which none of the ten runs
-    begin, finish = 480, 5580
-    scale = (END - time - 16) / (finish - begin - skipped[1] + skipped[0])
-
-    def place(us):
-        late = skipped[1] - skipped[0] - 16 / scale if us > skipped[0] else 0
-        return time + (us - begin - late) * scale
-
-    heads = ((0, "call"), (134, "lines of 64 B"), (244, "cores"), (292, "waits for"))
-    for dx, name in heads:
-        s.text(LEFT + dx, table - 8, name, 12, c["mute"])
-    s.text(time, table - 8, "on the cores", 12, c["mute"])
-    s.rect(time, table, END - time, each * len(measured.WAITS), c["cell"], rx=0)
-    gap = place(skipped[1])
-    s.rect(gap - 16, table - 2, 16, each * len(measured.WAITS) + 4, c["box"], rx=0)
-    base = table + each * len(measured.WAITS)
-    for ms in (1, 5):
-        at = place(ms * 1000)
-        s.line(at, base, at, base + 5, c["mute"], 1, head=False)
-        s.text(at, base + 18, f"{ms} ms", 12, c["mute"], anchor="middle")
-    s.text(gap - 8, base - 6, "···", 12, c["mute"], anchor="middle")
-    middle = {}
-    for k, (number, count, cores, _) in enumerate(measured.WAITS):
-        name, letter, _, begun, ended = measured.CLOSER[number - FIRST]
-        hue = FAMILY[LETTER[letter]]
-        ry = table + k * each
-        s.rect(LEFT, ry + 3, 26, 16, c[hue][0], rx=3)
-        s.text(LEFT + 13, ry + 15, str(number), 12, c["ink"], True, anchor="middle")
-        name = SHORT.get(name, name.strip("_"))
-        s.text(LEFT + 32, ry + 15, name, 12, mono=True)
-        for i in range(count):
-            fill = c[X280][0] if i < 2 else c[X280][1]
-            s.rect(LEFT + 134 + i * 9, ry + 4, 7.5, 14, fill, rx=1)
-        s.text(LEFT + 276, ry + 15, str(cores), 12, anchor="end")
-        a, b = place(begun), place(ended)
-        s.rect(a, ry + 3, b - a, 16, c[hue][0], rx=2)
-        middle[number] = (a, b, ry + 11)
-    for k, (number, _, _, waits) in enumerate(measured.WAITS):
-        ry = table + k * each
-        names = [str(number - d) for d in waits if number - d >= FIRST]
-        s.text(
-            LEFT + 292,
-            ry + 15,
-            " ".join(names) or "none",
-            12,
-            None if names else c["mute"],
-        )
-        near = [number - d for d in waits if number - d in middle]
-        if near:  # the last of them to end lets it go
-            last = max(near, key=lambda n: middle[n][1])
-            x = middle[last][1]
-            s.poly(
-                [
-                    (x - 1, middle[last][2] + 8),
-                    (x - 1, ry + 11),
-                    (middle[number][0] + 1, ry + 11),
-                ],
-                "k",
-                1.2,
-            )
-    # the X280 at it
-    top = table + each * len(measured.WAITS) + 34
-    frag = Frag(s, LEFT, top, [4, 5, 6, 7, 8], [3, 4, 5, 6, 7, 8, 9], 21, 19, False)
-    x0, x1 = frag.box(8, 3), frag.box(8, 9)
-    s.poly(
-        [
-            (x1[0] - 3, x1[1] + 9),
-            (x1[0] - 11, x1[1] + 9),
-            (x1[0] - 11, x0[1] + 14),
-            (x0[0] - 3, x0[1] + 14),
-        ],
-        X280,
-        2,
-    )
-    group = frag.box(6, 3)
-    s.line(x0[0] - 2, x0[1] + 5, group[0] + 21, group[1] + 5, "a", 2)
-    hot = {core_at(k): "a" for k in range(120)}
-    card_tiles(s, frag, hot, compact=True)
-    code_rows(
-        s,
-        LEFT + 134,
-        top - 8,
-        X280,
-        lines(
-            "src/komorebi_nn/native/queue/thread/queue.c",
-            (
-                "const int ready = (entry->after & held) == 0u…",
-                True,
-                "may it",
-            ),
-            None,
-            (
-                "const int status = kmx_submit(&entry->command, &handle);",
-                True,
-                "start",
-                "through X280 0, on its cores",
-            ),
-            None,
-            (
-                "queue->entry[lowest(left)].after &= ~mine;",
-                True,
-                "done",
-                "its bit goes out of the others",
-            ),
-        ),
-        limit=END,
-    )
-    s.text(
-        LEFT + 124,
-        top + 108,
-        "What a call waits for is one word: a bit for each of the 31 calls before it.",
-        12,
-    )
-    s.text(
-        LEFT + 124,
-        top + 126,
-        "The host sets the bits from the memory a call reads and writes.",
-        12,
-        c["mute"],
-    )
-    return height
-
-
 SHOWN = ("map", "product", "attention", "normalize", "reduce", "move")
 FIGURES = {
     "ahead-step": (
@@ -360,15 +221,6 @@ FIGURES = {
         panel_calls,
         "31 calls of the forward pass, given at once and run one after another",
         (),
-    ),
-    "ahead-waits": (
-        panel_waits,
-        "Ten calls as the card holds them, and what each waits for",
-        [
-            (X280, "X280 1 to X280 0"),
-            ("a", "to a call's cores"),
-            ("k", "the last call waited for ends"),
-        ],
     ),
 }
 

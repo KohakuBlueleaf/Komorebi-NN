@@ -323,12 +323,30 @@ A step of `examples/diffusion.py` makes 892 calls to the device, and each is sta
 A Tenstorrent card is a grid of small processors, the Tensix cores. Each has 1.5 MB of memory of its own, a matrix unit,
 a vector unit and two processors that only move data; a network on the chip joins the cores to each other and to eight
 banks of DRAM. A Blackhole P150A gives a program 120 of them. Beside them sit four larger processors, the X280s, which
-run ordinary C. Follow one line of `examples/diffusion.py` through all of this, the linear layer that makes the queries,
-keys and values:
+run ordinary C. This is the way from a line of PyTorch to the cores, and back:
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/flow-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/flow-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
+  <img src="docs/images/flow-light.svg" width="100%" alt="On the host, an eager line, a backward pass and a compiled graph go down through four parts: the face, which finds the kernel family; the bridge, which says how the result lies; the planner, which turns shapes into words; the queue, which finds the calls to wait for. A new shape stops in all four and takes 16 milliseconds once, a call seen before in the face and the queue and takes 5.7 microseconds, a compiled graph in the queue alone at 2.4 microseconds a command. Lines of 64 bytes then cross PCIe to X280 1 in the card, whose thread passes commands to X280 0 and on to 120 cores. A core holds every kernel in one program and takes the next command by itself. One word a card goes back to the host, which only loss.item() waits for.">
+</picture>
+
+*Three ways to the same cores. A new shape passes all four parts once; after that a call passes two of them, and a
+compiled graph one.*
+
+**Four parts on the host.** The face takes the operator from torch and finds its family: a product, a map, a move. The
+bridge decides how the result lies and on which card, and reads a view as it lies, without a copy. The planner turns the
+shapes into words: how the cores are cut, the blocks, the buffers. It makes no code. The queue finds which earlier calls
+this one must wait for and writes it into the card. The plan of a shape is kept, so the next such call needs the
+face and the queue alone. What `torch.compile` has recorded needs only the queue. The dispatcher and the program on the
+cores are Komorebi's, and the kernels are written in its language; the rest is this repository's.
+
+Now one line of `examples/diffusion.py` in detail, the linear layer that makes the queries, keys and values:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-closer-dark.svg">
-  <img src="docs/images/call-closer-light.svg" width="100%" alt="Above, a line of Python on the host: torch finds the device of x, the planner cuts the work for the cores, the queue finds which calls must end first, and the list in the card is written; 7 microseconds in all, 0.9 for the plan and 2.8 for writing. Dashed lines open the writing into the card below: the tile grid of a P150A, where the host's lines land in the memory of X280 1, its thread passes the command to X280 0, and that one sends it to all 120 cores. One core's memory is opened: code, 807 KB of buffers for this product, and every kernel, there since the start.">
+  <img src="docs/images/call-closer-light.svg" width="100%" alt="Above, a line of Python on the host: torch finds the device of x, the planner cuts the work for the cores, the queue finds which calls it must wait for, and the list in the card is written; 7 microseconds in all, 0.9 for the plan and 2.8 for writing. Dashed lines open the writing into the card below: the tile grid of a P150A, where the host's lines land in the memory of X280 1, its thread gives the command to X280 0 at once, in its turn, and that one sends it to all 120 cores, where each core waits for the calls it needs. One core's memory is opened: code, 807 KB of buffers for this product, and every kernel, there since the start.">
 </picture>
 
 <picture>
@@ -351,10 +369,11 @@ decision is 106 words, 424 bytes. They say everything about the shape; the kerne
 them is a constant of the code.
 
 **On the card, a thread takes over.** The words go into a list in the memory of an X280, together with the numbers of
-the calls that must end first: those that write what this one reads, or use what it writes. A thread on that X280 walks
-the list, which has 2,048 lines, and starts each call as soon as those have ended. A product's 120 cores start together;
-calls that need fewer run side by side, up to eight, when none waits for another. Python is not asked. It has long
-gone on to the next line: of the 66 ms of a step, the card waits for Python less than one.
+the calls it must wait for: those that write what this one reads, or use what it writes. A thread on that X280 walks the
+list, which has 2,048 lines, and gives the commands to the cores at once, in the order of the calls. It does not wait
+until the calls before have ended: the cores do that themselves. A small call is placed on cores that the last small one
+left free, so that several can run side by side. Python is not asked. It has long gone on to the next line: of the 66 ms
+of a step, the card waits for Python less than one.
 
 **On the cores, nothing is loaded.** All kernels are one program, which every core holds from the moment the device
 opens: maps, moves, reductions, norms, products, attention and its gradient, sorts, scatters, running sums, pooling and
@@ -392,6 +411,14 @@ that is the whole difference:
 </picture>
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/core-units-dark.svg">
+  <img src="docs/images/core-units-light.svg" width="100%" alt="Five processors of one core over time, for silu of x times w plus b in three chunks. Mover A reads and casts x, mover B the weight, one chunk ahead of the math processor; unpack hands both over; math multiplies into one half of the register file Dst while pack adds b, runs silu on the other half and packs it, and the halves change places; mover B writes finished tiles. A frame marks a moment in which all five work. Below, to scale: product and silu as two calls take 290 microseconds with a trip to DRAM between them, as one call 171.">
+</picture>
+
+*Inside a core, drawn in steps and not to scale: math fills one half of Dst while pack empties the other. That silu is
+part of the product is so under `torch.compile`; eager makes two calls.*
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-speed-dark.svg">
   <img src="docs/images/product-speed-light.svg" width="100%" alt="Bars for products and convolutions of several sizes: what part of the matrix units' own speed each reaches when called from torch.">
 </picture>
@@ -411,8 +438,11 @@ makes a quarter of the images, and a core works on blocks of 9 x 8 tiles. The we
 each cell, and the cells begin at different banks, so that their reads spread over the DRAM. With 160 images three cells
 of 4 x 10 come out ahead. Nobody tunes a layer by hand.
 
-**Three processors work at once in a core.** One mover brings `a`, the other brings `b` and carries the result away, and
-the matrix unit multiplies the chunk that has come while up to two more are on their way. The sums stay in the core's
+**Five processors work at once in a core.** One mover brings `a`, the other brings `b` and carries the result away. The
+other three drive the matrix and vector units: unpack hands the tiles over, math multiplies, pack takes the sums out. The
+chunk that has come is multiplied while up to two more are on their way. The registers, Dst, have two halves, which math
+and pack exchange. So pack can run a short formula, such as silu, on finished sums while math makes the next ones, and a
+product with a silu takes 171 µs, where a product and a silu as two calls take 290. The sums stay in the core's
 memory in float32 until the last chunk is in; only then are they rounded to bfloat16. Four
 chunks of two channel tiles make a block of 9 x 8 tiles, and three blocks the core's part. For a convolution there is one
 thing more: `a` is put together by a table, made by the planner, of the input's rows that lie under the window.
@@ -539,7 +569,7 @@ missing. A step strings 892 such calls together, and half of them are over withi
 
 ## Python runs ahead
 
-The card does. Python gives the calls and does not wait for them; a processor on the card starts each one. Here is a
+The card does. Python gives the calls and does not wait for them; the cores take them one after another. Here is a
 whole step, recorded while it ran:
 
 <picture>
@@ -554,17 +584,18 @@ whole step, recorded while it ran:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-calls-dark.svg">
-  <img src="docs/images/ahead-calls-light.svg" width="100%" alt="31 calls of the forward pass, given within a fraction of a millisecond and run over several. Casts of weights run early, beside other calls.">
+  <img src="docs/images/ahead-calls-light.svg" width="100%" alt="31 calls of the forward pass, given within a fraction of a millisecond and run over several, one behind the other. Small casts take a few microseconds on one core beside the large calls.">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-waits-dark.svg">
-  <img src="docs/images/ahead-waits-light.svg" width="100%" alt="Ten of these calls as the card holds them: their lines in the list, their cores, the calls each waits for and when it ran, each starting as the last one it waits for ends; and the lines of the thread on X280 1 that do it.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cores-go-on-dark.svg">
+  <img src="docs/images/cores-go-on-light.svg" width="100%" alt="Above, small: a command at a time leaves 4.2 microseconds between two kernels. Below, ten recorded commands of a training step, numbers 78 to 87, given 2.8 to 3.2 milliseconds before they run. Each has a bit for each call it waits for. One core runs them one behind the other with no gap: map, product, attention, two small maps, product, maps and a norm. The product's weight is read while the map before it still runs. At the right, a core asks the first core of its row whether every core has left command 79, and goes on when it has.">
 </picture>
 
 *One step of `examples/diffusion.py`: when Python has given the whole forward pass, the card has done an eighth of it,
 and in all the cores wait 0.02 ms for Python. The colours are the families of the last section; the numbers
-in the third and the fourth panel are those of the same calls. The card computes in bfloat16, the V100 in float16.*
+in the third and the fourth panel are those of the same calls. When a kernel begins and ends is recorded; what the core
+does inside it is drawn schematically. The card computes in bfloat16, the V100 in float16.*
 
 **The time Python takes is hidden.** Torch needs about 11 µs for a call, most of it in its own layers above the device,
 and four in ten of the calls take the card no longer than that. If each had to wait for Python, much of the step would
@@ -581,10 +612,13 @@ is used many times, and there the card is ahead of the V100 in all but one of th
 is why the U-Net, which spends nearly two thirds of its time in products and attention, runs faster than on a V100, and
 this training, which spends a quarter there, does not.
 
-**The order is kept where it matters.** Each call carries the numbers of the calls it must wait for, worked out on the
-host from the memory it reads and writes: whoever writes what it reads, whoever still reads what it overwrites. Calls
-that share nothing may pass each other. Nobody asked for the casts of the weights to run early; they wait for nothing,
-so they fill the cores that are free, and when their product comes they are done.
+**A core goes on by itself.** If the card were given one command at a time, 4.2 µs would pass between two kernels: the
+end goes up, the next command comes down. Instead every core has the next commands already. It takes them in order, and
+each command carries a bit for every earlier one that it must wait for, worked out on the host from the memory it reads
+and writes: whoever writes what it reads, whoever still uses what it overwrites. The core asks the first core of its row
+whether all cores have left that command, and goes on when they have. What nobody is writing it need not wait for: the
+mover of a product reads the weight while the call before still runs. The thread itself waits only for another card, or
+for data that goes to the host or comes from it.
 
 **Memory follows the same rule.** A tensor that dies in Python gives its memory back at once, while calls that use it
 may still wait in the list. The next tensor can take that memory, because its first writer then waits for them. That is
@@ -624,7 +658,33 @@ program. If that line is large, a faster kernel would not help; a larger batch d
 for a value.
 
 So this step loses less than a millisecond to Python, and the rest is the card's own work. To go faster, there must be
-more of it.
+less of it.
+
+## A graph is a shorter list
+
+Eager gives a call when it sees one, and cannot know what comes next. `torch.compile(model)` can. Here is one block of
+the example's transformer, forward, both ways:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/compiled-dark.svg">
+  <img src="docs/images/compiled-light.svg" width="100%" alt="The commands of one transformer block on a scale of time. Eager: 33 commands, 3.4 milliseconds, each reading from DRAM and writing back. Compiled: 23 commands, 2.2 milliseconds. Ribbons join each eager command to the one that took it in: the maps behind each of the two layer norms go into the norm, and two maps behind each of the two branches become one. Python needs 0.25 milliseconds in eager and 0.13 compiled.">
+</picture>
+
+*One block of `examples/diffusion.py`, 128 images, no gradient, on one card. Every box is a recorded command, as wide as
+it takes; a ribbon leads to the command that does its work in the compiled list.*
+
+**The commands are eager's, but fewer.** The first run goes through the device as in eager, and a recorder keeps the
+commands. Before they are kept, neighbours are joined. A layer norm takes the scale, the shift and the cast behind it,
+so five commands become one. Maps that read each other become one map. What lies between joined commands is not written
+to DRAM and not read again, and that is where the time goes: this block takes 2.2 ms and not 3.4. Products, attention
+and the gelu stay as they were.
+
+**From the second run on, the list is given at once.** Python makes no call for each operator: it gives the block in
+0.13 ms, where eager needs 0.25. Nothing is compiled for the card, for the kernels are the same.
+
+**Other graphs join other things.** A product takes in the sum behind it, or a [silu](#one-form-for-products). Neither
+happens in this block: its residual is float32, and its gelu is the tanh form. [Graphs](docs/internals/graphs.md) has all
+the rules. Values between joined commands are rounded less often, so the results are not eager's to the last bit.
 
 ## Two cards are one device
 

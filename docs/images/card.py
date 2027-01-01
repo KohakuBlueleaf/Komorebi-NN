@@ -392,7 +392,7 @@ def card_tiles(s, frag, hot=None, strong=(), soft=(), compact=False):
                     text.isdigit() or text in ("Eth", "PCIe", "ARC", "SEC")
                 ):
                     return
-                if 2 * half > w:
+                if 2 * half > w or (compact and w < 18):
                     return
                 if s.clear_of_marks((cx - half, cy - 7, 2 * half, 13)):
                     s.text(cx, cy + 4, text, 12, ink, bold, anchor="middle")

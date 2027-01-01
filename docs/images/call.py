@@ -325,13 +325,14 @@ def panel_card(s, y):
     x = frag.right + 26
     steps = [
         ("w", "1", "the host's lines land in X280 1's memory", ""),
-        ("w", "2", "its thread sees the calls before it end", f"{us['next']} µs"),
+        ("w", "2", "its thread gives it at once, in its turn", f"{us['submit']} µs"),
         ("a", "3", "X280 0 sends one command to 120 cores", f"{us['launch']} µs"),
+        ("k", "", "each core waits for the calls it needs", ""),
         ("a", "", "the product runs", f"{KERNEL} µs"),
-        ("w", "", "its end lets the next calls go", f"{us['end']} µs"),
+        ("w", "", "its end, back at the thread", f"{us['end']} µs"),
     ]
     for k, (hue, number, text, takes) in enumerate(steps):
-        ry = y + 46 + 21 * k
+        ry = y + 44 + 18.5 * k
         if number:
             s.chip(x + 8, ry, number, hue)
         else:
@@ -340,11 +341,11 @@ def panel_card(s, y):
         s.text(END, ry + 4, takes, 12, c[hue][0], True, anchor="end")
     rows = lines(
         THREAD,
-        ("const int ready = (entry->after & held) == 0u…", False),
-        None,
         ("const int status = kmx_submit(&entry->command…", True),
+        None,
+        ("entry->turn = ++queue->given;", False),
     )
-    code_rows(s, x + 10, y + 148, "w", rows, limit=END + 8)
+    code_rows(s, x + 10, y + 154, "w", rows, limit=END + 8)
     # one core opened
     top = y + 252
     box = frag.box(*chosen)

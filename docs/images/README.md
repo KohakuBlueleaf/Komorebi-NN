@@ -12,3 +12,6 @@ reader needs neither.
 
 [usability.py](usability.py) draws what the README opens with, [mark.py](mark.py) the mark. `<name>-tall-*.svg` is a
 figure's form for narrow screens.
+
+[flow.py](flow.py) draws the whole way of a call, [goes_on.py](goes_on.py) a core between two kernels,
+[units.py](units.py) the processors inside one, [graphs.py](graphs.py) a block in eager and compiled.

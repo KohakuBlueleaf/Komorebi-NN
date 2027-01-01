@@ -5,6 +5,7 @@ queue leaves room for them, and runs there with a noting thread (notes.c, given.
     python docs/measure/timeline.py prepare FOLDER     (no card; some minutes)
     python docs/measure/timeline.py run FOLDER         (one card)
     python docs/measure/timeline.py write FOLDER       (into docs/images/measured.py)
+    python docs/measure/timeline.py stretch FOLDER     (CLOSER and WAITS alone)
 """
 
 import collections
@@ -31,7 +32,7 @@ STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
 TIMES = 121  # of the two curves over the step
 FIRST, CALLS = 62, 31  # of the step, for the figure's closer look
-SHOWN = 12, 22  # of those, with what they wait for
+SHOWN = 16, 26  # of those, with what they wait for
 LETTERS = {
     "copy": "v",
     "blocks": "v",
@@ -208,9 +209,10 @@ def waited_for(number, after):
 
 def started(begun, ended, groups):
     """When each command had its cores, as komorebi_nn.profile() has it: a card is given
-    a command, which the notes call its begin, while those before it still run."""
+    a command, which the notes call its begin, while those before it still run. A core
+    takes them in the order they were given, whichever of them ends first."""
     begun, free = begun.copy(), np.zeros(256)
-    for i in np.argsort(ended, kind="stable"):
+    for i in np.argsort(begun, kind="stable"):
         first, count = int(groups[i]) & 0xFFFF, int(groups[i]) >> 16
         mine = free[first : first + count]
         begun[i] = min(max(begun[i], mine.max()), ended[i])
@@ -218,7 +220,22 @@ def started(begun, ended, groups):
     return begun
 
 
-def write(folder):
+def stretch(names, letter, times, kept, waits):
+    """CLOSER and WAITS as text: of the step's calls from FIRST on."""
+    given, begun, ended, submitted = times
+    start, text = given[FIRST], "CLOSER = [\n"
+    for i in range(FIRST, FIRST + CALLS):
+        at = [round(float(t[i] - start)) for t in (given, begun, ended, submitted)]
+        text += f'    ("{names[i]}", "{letter[i]}", {", ".join(map(str, at))}),\n'
+    text += "]\nWAITS = [\n"
+    for i in range(FIRST + SHOWN[0], FIRST + SHOWN[1]):
+        lines, group = int(kept["lines"][i]), int(kept["group"][i])
+        cores = f"{group & 0xFFFF}, {group >> 16}"
+        text += f"    ({i}, {lines}, {cores}, {waits[i]}),\n"
+    return text + "]\n"
+
+
+def write(folder, whole_step=True):
     """The step nearest to the median, as docs/images/measured.py holds it."""
     kept = np.load(folder / "timeline.npz")
     names, kinds = json.loads((folder / "timeline.json").read_text())
@@ -227,6 +244,7 @@ def write(folder):
     shift = (kept["at"][steps:] - begun[steps:]).max()  # a call begins once it is given
     begun, ended, calls = begun + shift, ended + shift, steps // STEPS
     waits = waited_for(kept["call"][:steps], kept["after"][:steps])
+    submitted = begun[:steps].copy()
     begun[:steps] = started(begun[:steps], ended[:steps], kept["group"])
     spans = [
         ended[k * calls : (k + 1) * calls].max() - kept["marks"][k][0]
@@ -259,9 +277,15 @@ def write(folder):
     lines = np.cumsum(kept["lines"][:steps][mine])
     gone = np.searchsorted(np.maximum.accumulate(ended), given)
     held = lines - np.where(gone > 0, lines[np.maximum(gone - 1, 0)], 0)
-    look = range(FIRST, FIRST + CALLS)
-    waits = waits[mine]
-    cores = kept["group"][mine] >> 16
+    times = given, begun, ended, submitted[mine]
+    of_step = {name: kept[name][:steps][mine] for name in ("lines", "group")}
+    closer = stretch(names, letter, times, of_step, waits[mine])
+    page = REPO / "docs/images/measured.py"
+    if not whole_step:
+        old = r"(?<=\n)CLOSER = \[.*?(?=AHEAD = )"
+        page.write_text(re.sub(old, lambda _: closer, page.read_text(), flags=re.S))
+        print(closer)
+        return
     # at equal times: calls given and not done, and the memory Python has taken, MB
     ticks = np.linspace(0, whole, TIMES) + zero
     done = np.sort(ended)
@@ -269,7 +293,6 @@ def write(folder):
     taken = [
         round(float(kept["held"][max((given <= t).sum() - 1, 0)]) / 1e6) for t in ticks
     ]
-    start = given[FIRST]
     text = f"STEP_MS = {whole / 1e3:.1f}\nSTEP = (\n"
     text += "".join(f'    "{band[i : i + 60]}"\n' for i in range(0, cuts, 60)) + ")\n"
     text += f"STAGES = {stages}\n"
@@ -278,17 +301,8 @@ def write(folder):
     text += (
         f"LIST_CALLS = {int(np.median(kept['behind'][:steps][mine][held > 1900]))}\n"
     )
-    text += f"WAITED_FOR_PYTHON_MS = {late.sum() / 1e3:.2f}\nCLOSER = [\n"
-    for i in look:
-        times = [round(float(t - start)) for t in (given[i], begun[i], ended[i])]
-        text += (
-            f'    ("{names[i]}", "{letter[i]}", {times[0]}, {times[1]}, {times[2]}),\n'
-        )
-    text += "]\nWAITS = [\n"
-    for i in range(FIRST + SHOWN[0], FIRST + SHOWN[1]):
-        lines_of = int(kept["lines"][:steps][mine][i])
-        text += f"    ({i}, {lines_of}, {int(cores[i])}, {waits[i]}),\n"
-    text += f"]\nAHEAD = {ahead}\nTAKEN_MB = {taken}\n"
+    text += f"WAITED_FOR_PYTHON_MS = {late.sum() / 1e3:.2f}\n{closer}"
+    text += f"AHEAD = {ahead}\nTAKEN_MB = {taken}\n"
     from where import FAMILIES, shares  # noqa: PLC0415
 
     share, idle = shares(begun, ended)
@@ -298,7 +312,6 @@ def write(folder):
         times[FAMILIES.get(name, name)] += 1
     spent = [(f, round(float(ms), 1), times[f]) for f, ms in parts.most_common()]
     text += f"SPENT = {spent}\nNOTHING_RAN_MS = {idle / 1e3:.1f}\n"
-    page = REPO / "docs/images/measured.py"
     page.write_text(
         re.sub(
             r"(?<=# timeline begins\n).*?(?=# timeline ends\n)",
@@ -313,4 +326,7 @@ def write(folder):
 
 if __name__ == "__main__":
     what, where = sys.argv[1], Path(sys.argv[2]).resolve()
-    {"prepare": prepare, "open": opened, "run": run, "write": write}[what](where)
+    if what == "stretch":
+        write(where, whole_step=False)
+    else:
+        {"prepare": prepare, "open": opened, "run": run, "write": write}[what](where)
