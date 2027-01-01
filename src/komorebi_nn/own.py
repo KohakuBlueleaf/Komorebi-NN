@@ -360,6 +360,7 @@ class Kernel:
         self.given = given  # the constants, and a handler's ints: form.sizes
         self.names = [name for name in form.tensors if name not in shapes]
         self._planned, self._calls, self._cards = {}, {}, None
+        self._first = {}  # {a program's key: the tensors it was first made for}
 
     def __repr__(self):
         named = self.form.cls.__name__
@@ -468,11 +469,15 @@ class Kernel:
         self._check(sides)
         planned = self._planned.get(key())
         if planned is None:
+            # a handler's sources hold the sizes of its make: one put back is made as
+            # it was, whatever it is called with now, and nothing is compiled
+            first = self._first.get(key(), sides)
             with _held():
                 planned = _Planned(
-                    self._cards, self.form, sides, constants, fidelity, self._planned
+                    self._cards, self.form, first, constants, fidelity, self._planned
                 )
             planned.key = key()  # a handler's widths are known now
+            self._first.setdefault(planned.key, first)
             self._planned[planned.key] = planned
         name = f"kernel({self.form.cls.__name__})"  # what an error calls it
         commands = planned.call(sides, sizes)
