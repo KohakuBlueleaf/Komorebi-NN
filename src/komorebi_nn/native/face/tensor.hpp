@@ -86,9 +86,13 @@ namespace knn::face {
     // The storage holds `bytes`; what it held stays, 0 frees it.
     void resize_storage(c10::StorageImpl* storage, size_t bytes);
 
+    // OutOfMemory where the cards together have not the memory for `count` elements: a
+    // result is asked for before its values are planned, or computed on the host.
+    void check_room(int64_t count, at::ScalarType dtype);
     // A new tt tensor: with nothing written, or holding `t`, whose base is a tensor of
-    // its own.
+    // its own. blank() checks its room, unchecked() not.
     at::Tensor blank(at::IntArrayRef sizes, at::ScalarType dtype);
+    at::Tensor unchecked(at::IntArrayRef sizes, at::ScalarType dtype);
     at::Tensor make(const Input& t, at::ScalarType dtype);
     // The same in another shape of t's count.
     at::Tensor make(const Input& t, at::IntArrayRef sizes, at::ScalarType dtype);

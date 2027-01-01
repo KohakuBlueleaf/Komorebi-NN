@@ -1439,6 +1439,12 @@ namespace knn {
         }
         for (Draw& draw : program.draws) {
             const uint64_t drawn = random_count(out_shape, draw.shares);
+            if (drawn > uint64_t{1} << 33) {
+                throw Error(
+                    std::to_string(drawn) +
+                    " random numbers: a call draws at most 2^33. Split the tensor"
+                );
+            }
             require(
                 draw.offset % 2 == 0 &&
                     (draw.offset >> 1 & 0xFFFFFFFF) + drawn / 2 <= uint64_t{1} << 32,

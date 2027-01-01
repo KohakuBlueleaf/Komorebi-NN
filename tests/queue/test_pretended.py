@@ -234,6 +234,14 @@ def planned(script, opened=""):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
+def test_more_random_numbers_than_a_draw_has():
+    """A draw has 2^33: a tensor of more, with room on a card, is drawn in parts."""
+    planned("""
+        torch.randn(3, 1 << 32, device="tt", dtype=torch.bfloat16)
+        torch.empty(1 << 34, device="tt", dtype=torch.bool).bernoulli_(0.5)
+        """)
+
+
 # A load of a program gives up where a buffer still holds a token of a map before it, so
 # a command that takes them goes before each. Loads come of a class of the user's own
 # alone, also in a compiled graph; a formula and a map with rare functions have none.

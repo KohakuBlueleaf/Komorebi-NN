@@ -670,6 +670,11 @@ namespace knn::face {
     void resize_storage(c10::StorageImpl* storage, size_t bytes) {
         auto& st = *static_cast<TtStorage*>(storage->data_ptr().get_context());
         const size_t held = storage->nbytes();
+        if (bytes > held && st.dtype != at::kByte) {  // else raw bytes, of any dtype
+            check_room(
+                static_cast<int64_t>(bytes / c10::elementSize(st.dtype)), st.dtype
+            );
+        }
         if (st.constant && bytes > held) {
             const Dims all{static_cast<int64_t>(held / c10::elementSize(st.dtype))};
             const DType dtype = held_as(st.dtype);
@@ -701,7 +706,30 @@ namespace knn::face {
         storage->set_nbytes(bytes);
     }
 
+    void check_room(int64_t count, at::ScalarType dtype) {
+        constexpr int64_t kLeast = int64_t{1} << 30;  // smaller ones a card refuses
+        if (count < kLeast) {
+            return;
+        }
+        const int64_t total = bridge().device().memory().total * bridge().cards();
+        const int64_t bytes = (
+            bytes_of(held_as(dtype), dtype == at::kComplexFloat ? 2 * count : count)
+        );
+        if (bytes > total) {
+            throw OutOfMemory(
+                "no room for " + std::to_string(bytes) + " bytes: the " +
+                std::to_string(bridge().cards()) + " card(s) hold " +
+                std::to_string(total)
+            );
+        }
+    }
+
     at::Tensor blank(at::IntArrayRef sizes, at::ScalarType dtype) {
+        check_room(c10::multiply_integers(sizes), dtype);
+        return unchecked(sizes, dtype);
+    }
+
+    at::Tensor unchecked(at::IntArrayRef sizes, at::ScalarType dtype) {
         auto* ctx = new TtStorage;
         ctx->dtype = element_type(dtype);
         c10::Storage storage(
@@ -723,7 +751,7 @@ namespace knn::face {
     }
 
     at::Tensor make(const Input& t, at::IntArrayRef sizes, at::ScalarType dtype) {
-        const at::Tensor out = blank(sizes, dtype);
+        const at::Tensor out = unchecked(sizes, dtype);
         settle(out, t);
         return out;
     }
