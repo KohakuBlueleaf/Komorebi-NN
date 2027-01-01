@@ -560,8 +560,30 @@ SHORT = """
 """
 
 
+# The pixels of a video's frames follow one another in whole tiles: seen as one image
+# they are read where they lie.
+FRAMES = """
+    import torch.nn.functional as F
+    from pretended import GIVEN
+    of = lambda *shape: torch.zeros(*shape, device="tt", dtype=torch.bfloat16)
+    w, along = of(64, 64, 1, 1), of(64, 64, 3, 1, 1)
+    images = F.conv2d(of(16, 64, 16, 16), w)
+    for call in (
+        lambda video: F.conv3d(video, along, padding=(1, 0, 0)),
+        torch.compile(lambda video: video + F.conv3d(video, along, padding=(1, 0, 0))),
+    ):
+        for _ in range(3):
+            torch.tt.synchronize()
+            GIVEN.clear()
+            call(images.view(2, 8, 64, 16, 16).transpose(1, 2))
+            torch.tt.synchronize()
+        assert [handler for handler, _ in GIVEN] == [5], GIVEN
+"""
+
+
 SCRIPTS = [
     SHORT,
+    FRAMES,
     HALVES,
     ENDS,
     HEADS,

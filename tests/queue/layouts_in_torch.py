@@ -90,6 +90,8 @@ def layouts(shape, dtype):
     yield "3 dims, tokens", host(n, h * w, c).transpose(1, 2)
     yield "5 dims, the host's", host(n, c, 3, h, w)
     yield "5 dims, a convolution's", made(n, c, 3, h, w)
+    frames = made(3 * n, c, h, w).view(n, 3, c, h, w)
+    yield "5 dims, images as frames", frames.transpose(1, 2)
 
 
 def groups_of(channels):

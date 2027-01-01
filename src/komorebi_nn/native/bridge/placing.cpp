@@ -310,7 +310,9 @@ namespace knn {
             }
             pixels *= sizes[d];
         }
-        return base[n - 2] % pixels == 0;
+        // matrices of whole tiles go on into the next: frames seen as one image
+        const int64_t rows = base[n - 2];
+        return rows % pixels == 0 || (pixels % rows == 0 && rows % 32 == 0);
     }
 
     bool over_pixels(std::span<const Input> inputs, const Dims& shape) {
