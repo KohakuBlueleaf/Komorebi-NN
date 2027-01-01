@@ -45,13 +45,16 @@ namespace knn::face {
         std::shared_ptr<Bridge> g_bridge;
         std::atomic<const Bridge*> g_open{nullptr};  // g_bridge.get()
         std::mutex g_lock;
+        bool g_left = false;  // leave_bridge()
 
         c10::Device tt() {
             return {c10::DeviceType::PrivateUse1, 0};
         }
 
         void drop(void* ctx) {
-            delete static_cast<TtStorage*>(ctx);
+            if (!g_left) {
+                delete static_cast<TtStorage*>(ctx);
+            }
         }
 
         // Storages by size alone: what they hold is decided at their first use.
@@ -376,6 +379,16 @@ namespace knn::face {
         }
     }
 
+    bool leave_bridge() {
+        new (&g_lock) std::mutex;  // another thread of the parent may have held it
+        if (g_bridge) {
+            new std::shared_ptr<Bridge>(std::move(g_bridge));
+            g_open = nullptr;
+            g_left = true;
+        }
+        return g_left;
+    }
+
     Bridge& bridge() {
         auto open = bridge_if_open();
         if (!open) {
@@ -519,6 +532,9 @@ namespace knn::face {
         );
         TtStorage& st = *held;
         if (st.base) {
+            if (g_left) {
+                bridge();  // raises for it
+            }
             TORCH_CHECK(
                 st.owner.get() == which_is_open(),
                 "komorebi_nn: this tensor was on a device that has been closed; make "

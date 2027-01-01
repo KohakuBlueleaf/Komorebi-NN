@@ -501,6 +501,7 @@ namespace knn::face {
             free
         );
         m.def("close", &close_bridge, free);
+        m.def("leave", &leave_bridge);
         m.def("cards", [] {
             const auto b = bridge_if_open();
             return b ? b->cards() : 0;

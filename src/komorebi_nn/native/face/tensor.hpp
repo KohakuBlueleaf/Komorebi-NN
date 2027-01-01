@@ -58,6 +58,9 @@ namespace knn::face {
     void open_bridge(std::unique_ptr<Device> device, int64_t split_from);
     // Waits for every call, then closes the device.
     void close_bridge();
+    // In a forked child: the open device stays its parent's, whose threads and card it
+    // has not. It is no longer open here and nothing of it is freed. Whether one was.
+    bool leave_bridge();
 
     // Raises, naming it, for an integer that 32 bits do not hold.
     void check_fits(int64_t v);

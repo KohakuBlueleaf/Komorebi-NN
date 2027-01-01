@@ -20,6 +20,7 @@ HOST_MEMORY = 32 << 30
 _lock = threading.RLock()
 _open = None  # the session.Cards under the open device
 _pretended = None  # a prebuild's, opened for a kernel's build() before any tensor
+_left = None  # in a forked child, [what _open was] when its parent had opened the cards
 
 
 def _setting(name, none):
@@ -57,6 +58,25 @@ def _refuse_missing(chips):
         )
 
 
+def _forked():
+    """In a forked child: the open cards stay the parent's, and are not closed here."""
+    global _lock, _open, _left
+    _lock = threading.RLock()
+    if _C.leave() and _left is None:
+        _left, _open = [_open], None
+        atexit.unregister(close)
+        if _left[0] is not None:
+            atexit.unregister(_left[0].close)
+
+
+os.register_at_fork(after_in_child=_forked)
+
+
+def in_bad_fork():
+    """Whether this is a forked child of a process that had opened the cards."""
+    return _left is not None
+
+
 def _visible():
     """The cards TT_VISIBLE_DEVICES names; empty: it hides none."""
     return [int(c) for c in os.environ.get("TT_VISIBLE_DEVICES", "").split(",") if c]
@@ -73,6 +93,13 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     chips = list(chips)
     if not chips:
         raise ValueError("komorebi_nn: no cards asked for")
+    if in_bad_fork():
+        raise RuntimeError(
+            "Cannot re-initialize tt in forked subprocess: the cards are open in the "
+            "process it was forked from. Let a DataLoader's workers give CPU tensors "
+            "and move them to tt in the main process. To use tt with multiprocessing, "
+            "you must use the 'spawn' start method, and cards for each process"
+        )
     if split_from is None:
         split_from = _setting("KOMOREBI_NN_SPLIT_FROM", SPLIT_FROM)
     host_clock = _setting("KOMOREBI_NN_HOST_CLOCK", HOST_CLOCK)

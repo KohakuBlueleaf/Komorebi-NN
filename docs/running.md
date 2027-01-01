@@ -69,6 +69,13 @@ Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` rai
 When the cores do not leave the kernel, or the next kernels cannot be loaded, the run is over: a line says so, and every
 later call raises. A program that makes no call and waits for none is not told before its next one.
 
+## Workers and other processes
+
+A card belongs to the process that opened it. A process forked from that one, as a `DataLoader`'s workers are on Linux,
+cannot use it, and is told so as with CUDA: "Cannot re-initialize tt in forked subprocess". Let the workers give CPU
+tensors and move them to tt in the main process. A process started by `spawn`, or forked before the first use of tt,
+opens cards of its own, which no other may hold.
+
 ## The first step of a compiled model
 
 `torch.compile` traces the whole model at its first call, and for a large one that is most of the wait: of 20 s for
