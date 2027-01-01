@@ -565,7 +565,8 @@ and the result lies dense. Matrices with a b each stay as they are.
   blocks meets one bound after another, each closer and dearer (`least_of`): of some 8,000 for a
   product about 240 are laid out in L1. A bound only leaves out what cannot win. A new shape is planned once,
   in 3 ms on average for 887 products (half of them under 1.6) and 17 ms for a convolution, which is weighed in
-  up to three forms. For shapes a fit has not seen, the cut taken is about 4 % slower than the best of a dozen
+  up to three forms. Of a gathered operand's tile rows only those near an image's edge and one period of lines are
+  gone through; the others are as those, some source rows on (`Copies::repeats_a_line`, plan/source.hpp). For shapes a fit has not seen, the cut taken is about 4 % slower than the best of a dozen
   measured, half of them under 1.2 %.
 - The estimate's prices (`Costs`) are fitted to the cards' own times of some 11,000 plans of 870 products, from 64 to
   8,192 rows, columns and channels. What they say of a product: a chunk begins with 1,170 cycles; where a block's side is

@@ -63,14 +63,14 @@ namespace nn::plan {
         double unpacked = 16;  // a tile of a subblock's operands, as it multiplies
         double vector = 3600;  // a tile product in the vector unit
         double chunk = 1170;   // the start of a chunk
-        double change = 170;  // the units set for subblocks of another shape
-        double step = 70;     // the least of a subblock's products with one of k
-        double single = 56;   // the same in one phase
-        double sum = 43;      // a tile of sums loaded and packed, a chunk
-        double packed = 107;  // a tile packed as the result at once
-        double turn = 90;     // a tile of a transposed in L1
-        double finish = 98;   // a tile of sums to its result
-        double begin = 64;    // a tile that a sum begins with, or that is added to it
+        double change = 170;   // the units set for subblocks of another shape
+        double step = 70;      // the least of a subblock's products with one of k
+        double single = 56;    // the same in one phase
+        double sum = 43;       // a tile of sums loaded and packed, a chunk
+        double packed = 107;   // a tile packed as the result at once
+        double turn = 90;      // a tile of a transposed in L1
+        double finish = 98;    // a tile of sums to its result
+        double begin = 64;     // a tile that a sum begins with, or that is added to it
         double early = 10800;  // from asking for what is added to a block to its use
         double flip = 250;     // a tile of a flipped product's result, turned
         double scale = 320;    // a tile of sums times its columns' factors
@@ -243,11 +243,13 @@ namespace nn::plan {
             where = static_cast<uint32_t>(at);
             at += (bytes + 63) / 64 * 64;
         };
-        const uint64_t factors = (  // behind the sums (scale_place)
-            !p.scaled ? 0
-                      : uint64_t(scale_tiles(p)) * kSumBytes +
-                    uint64_t(scales_most(p, p.block_m)) * p.block_n * kScaleBytes
-        );
+        const uint64_t factors =
+            (  // behind the sums (scale_place)
+                !p.scaled
+                    ? 0
+                    : uint64_t(scale_tiles(p)) * kSumBytes +
+                        uint64_t(scales_most(p, p.block_m)) * p.block_n * kScaleBytes
+            );
         place(p.at_sum, straight(p) ? 0 : uint64_t(block) * kSumBytes + factors);
         p.at_out = p.at_sum;
         if (!p.in_place) {
@@ -462,9 +464,7 @@ namespace nn::plan {
         }
         // Pack ends tiles beside the products of the next ones; where the sums went by
         // way of L1, between two blocks.
-        const double tail = (
-            sums / shares / (1 + p.pairs) * p.ends * kEndsUnit
-        );
+        const double tail = (sums / shares / (1 + p.pairs) * p.ends * kEndsUnit);
         if (straight(p)) {
             return std::max(cycles, tail == 0 ? 0 : tail + chunks_of(p) * costs.chunk);
         }
@@ -1482,7 +1482,8 @@ namespace nn::plan {
                 return;  // its tiles would be made anew for each block
             }
             const uint32_t wide = up(n >> p.pairs, across) << p.pairs;
-            if (up(m, down) > 255 || wide > 255 || channels > 255) {
+            const bool many = up(c, channels) > 65535;  // more than q.groups holds
+            if (up(m, down) > 255 || wide > 255 || channels > 255 || many) {
                 return;
             }
             q.block_m = up(m, down);
@@ -2399,10 +2400,7 @@ namespace nn::plan {
     // Takes the product's columns times `scale` [.., 1, n] before `plus` is added: a
     // row for all matrices, or for each. Other rows than Product's are copied.
     inline void set_scale(
-        Product& p,
-        const View& scale,
-        const Card& card,
-        std::vector<Command>& commands
+        Product& p, const View& scale, const Card& card, std::vector<Command>& commands
     ) {
         const size_t last = scale.sizes.size() - 1;
         const int64_t n = scale.sizes[last];

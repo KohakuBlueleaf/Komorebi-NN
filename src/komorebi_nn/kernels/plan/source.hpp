@@ -221,43 +221,36 @@ namespace nn::plan {
         explicit Copies(const RowSource& source) :
             source_(source), tiles_((source.rows() + 31) / 32), taps_(source.taps()) {
             find_image();
+            const int64_t moves = find_lines();
             const int64_t kept = image_ + part_;
-            starts_.reserve(kept * taps_ + 1);
-            runs_.reserve(kept * taps_);
+            rows_.reserve(kept);
             starts_.push_back(0);
+
+            struct Sum {
+                uint64_t runs;
+                int64_t last;
+            };
+
+            std::vector<Sum> sums;  // of the tile rows that were gone through
             for (int64_t k = 0; k < kept; ++k) {
                 const int64_t i = k < image_ ? k : tiles_ - 1;
                 const uint64_t times = k < image_ ? (whole() - 1 - k) / image_ + 1 : 1;
-                const size_t before = reads_.size();
-                for (int64_t t = 0; t < taps_; ++t) {
-                    uint32_t runs = 0;
-                    const size_t first = reads_.size();
-                    each(i, t, [&](uint32_t, int64_t from, uint32_t n) {
-                        ++runs;
-                        for (
-                            int64_t row = from / 32;
-                            from >= 0 && row <= (from + n - 1) / 32;
-                            ++row
-                        ) {
-                            if (reads_.size() == first || reads_.back() != row) {
-                                reads_.push_back(row);
-                            }
-                        }
-                    });
-                    std::sort(reads_.begin() + first, reads_.end());
-                    reads_.erase(
-                        std::unique(reads_.begin() + first, reads_.end()), reads_.end()
-                    );
-                    starts_.push_back(reads_.size());
-                    runs_.push_back(std::max(runs, 1u));
-                    total_ += times * runs;
-                    if (reads_.size() != first) {
-                        most_ = (
-                            std::max(most_, reads_.back() + int64_t(times - 1) * moved_)
-                        );
-                    }
+                if (k < image_ && repeats_a_line(i)) {
+                    const Row& before = rows_[k - periods_[0]];
+                    rows_.push_back({before.at, before.moved + uint32_t(moves)});
+                } else {
+                    rows_.push_back({runs_.size(), 0});
+                    sums.push_back({0, -1});
+                    go_through(i, sums.back().runs, sums.back().last);
                 }
-                summed_ += times * (reads_.size() - before);
+                const Row& row = rows_.back();
+                const Sum& sum = sums[row.at / taps_];
+                total_ += times * sum.runs;
+                summed_ += times * (starts_[row.at + taps_] - starts_[row.at]);
+                if (sum.last >= 0) {
+                    const int64_t last = sum.last + row.moved;
+                    most_ = std::max(most_, last + int64_t(times - 1) * moved_);
+                }
             }
             held_.resize(most_ + 1);
             find_periods();
@@ -505,12 +498,12 @@ namespace nn::plan {
             throw std::logic_error(said);
         }
 
-        // The parts of a table that are made: of the block that begins at a row of the
-        // first image, so many rows of it and a piece; the image, and where it lies.
-        using Known = std::map<std::array<uint32_t, 3>, std::pair<uint32_t, size_t>>;
+        // The parts of a table that are made, by what tells them apart but for where
+        // their source rows begin: that row, and where the part lies.
+        using Known = std::map<std::vector<uint32_t>, std::pair<uint32_t, size_t>>;
 
-        // Makes the part at `to` from another image's: its `pieces` lists of source
-        // rows are moved. False: the block is the first such.
+        // Makes the part at `to` from one of a block whose rows are as this one's: its
+        // `pieces` lists of source rows are moved. False: the block is the first such.
         bool again(
             Known& known,
             const Band& block,
@@ -520,18 +513,19 @@ namespace nn::plan {
             size_t to,
             size_t room
         ) const {
-            if (int64_t(block.first) + block.count > whole()) {
-                return false;
+            const uint32_t begins = row_of(block.first).moved;
+            std::vector<uint32_t> key{piece};
+            for (uint32_t i = block.first; i < block.first + block.count; ++i) {
+                const Row row = row_of(i);
+                key.push_back(row.at);
+                key.push_back(row.moved - begins);
             }
-            const uint32_t image = block.first / image_, in = block.first % image_;
-            const auto [found, added] = known.try_emplace(
-                {in, block.count, piece}, image, to
-            );
+            const auto [found, added] = known.try_emplace(std::move(key), begins, to);
             if (added) {
                 return false;
             }
             const auto [other, from] = found->second;
-            const uint32_t moved = uint32_t((int64_t(image) - other) * moved_);
+            const uint32_t moved = begins - other;
             std::copy_n(table.begin() + from, room, table.begin() + to);
             for (uint32_t i = 0; i < pieces; ++i) {
                 uint32_t* const list = &table[to + table[to + i]];
@@ -558,11 +552,15 @@ namespace nn::plan {
             picked_.resize(reads_.size());
             std::map<Pattern, uint32_t> known;
             std::vector<Pattern> of;
-            const int64_t kept = runs_.size() / taps_;
-            for (int64_t k = 0; k < kept; ++k) {
-                const int64_t i = k < image_ ? k : tiles_ - 1;
+            size_t told = 0;  // of runs_; the rows that were gone through, in order
+            for (size_t k = 0; k < rows_.size(); ++k) {
+                const int64_t i = int64_t(k) < image_ ? k : tiles_ - 1;
+                if (rows_[k].at != told) {
+                    continue;  // as one before
+                }
+                told += taps_;
                 for (int64_t t = 0; t < taps_; ++t) {
-                    const size_t at = k * taps_ + t, first = starts_[at];
+                    const size_t at = rows_[k].at + t, first = starts_[at];
                     const size_t count = starts_[at + 1] - first;
                     Pattern none;
                     none.fill(kNoRow);
@@ -775,13 +773,90 @@ namespace nn::plan {
 
         Row row_of(int64_t i) const {
             if (i < image_) {
-                return {size_t(i) * taps_, 0};
+                return rows_[i];
             }
             if (i >= whole()) {
-                return {size_t(image_) * taps_, 0};
+                return rows_[image_];
             }
             const int64_t image = i / image_;
-            return {size_t(i - image * image_) * taps_, uint32_t(image * moved_)};
+            const Row& row = rows_[i - image * image_];
+            return {row.at, row.moved + uint32_t(image * moved_)};
+        }
+
+        // Adds the runs and the source tile rows of tile row i to what is told.
+        void go_through(int64_t i, uint64_t& all, int64_t& last) {
+            for (int64_t t = 0; t < taps_; ++t) {
+                uint32_t runs = 0;
+                const size_t first = reads_.size();
+                each(i, t, [&](uint32_t, int64_t from, uint32_t n) {
+                    ++runs;
+                    for (
+                        int64_t row = from / 32;
+                        from >= 0 && row <= (from + n - 1) / 32;
+                        ++row
+                    ) {
+                        if (reads_.size() == first || reads_.back() != row) {
+                            reads_.push_back(row);
+                        }
+                    }
+                });
+                std::sort(reads_.begin() + first, reads_.end());
+                reads_.erase(
+                    std::unique(reads_.begin() + first, reads_.end()), reads_.end()
+                );
+                starts_.push_back(reads_.size());
+                runs_.push_back(std::max(runs, 1u));
+                all += runs;
+                if (reads_.size() != first) {
+                    last = std::max<int64_t>(last, reads_.back());
+                }
+            }
+        }
+
+        // Sets after how many tile rows an image's lines lie the same in their tiles
+        // and source rows, and returns how many source tile rows lie between.
+        int64_t find_lines() {
+            const RowAxis& inner = source_.axes.back();
+            if (source_.axes.size() == 1) {  // rows alone: one tile row is a period
+                periods_[0] = 1;
+                return inner.stride * inner.step;
+            }
+            const RowAxis& outer = source_.axes[source_.axes.size() - 2];
+            int64_t lines = 32 / std::gcd<int64_t>(inner.room, 32);
+            lines *= 32 / std::gcd<int64_t>(lines * outer.stride * outer.step, 32);
+            periods_[0] = lines * inner.room / 32;
+            return lines * outer.stride * outer.step / 32;
+        }
+
+        // Whether tile row i surely is as that a period before: both are of one image,
+        // no tap leaves it, and no padding is in them.
+        bool repeats_a_line(int64_t i) const {
+            if (i < periods_[0]) {
+                return false;
+            }
+            int64_t first = (i - periods_[0]) * 32, last = i * 32 + 31;
+            if (const int64_t matrix = source_.matrix) {
+                const int64_t rows = source_.padded(), at = first / rows;
+                if (last / rows != at || last % rows >= matrix) {
+                    return false;
+                }
+                first -= at * (rows - matrix);
+                last -= at * (rows - matrix);
+            }
+            const RowAxis* axis = &source_.axes.back();
+            if (source_.axes.size() > 1) {  // the lines they are of
+                first /= axis->room;
+                last /= axis->room;
+                --axis;
+            }
+            const int64_t image = first / axis->room;
+            first -= image * axis->room;
+            last -= image * axis->room;
+            return (
+                last < axis->size && first * axis->stride >= axis->before &&
+                last * axis->stride + (axis->taps - 1) * axis->dilation - axis->before <
+                    axis->extent
+            );
         }
 
         // The tile rows that are as those of an image.
@@ -815,20 +890,10 @@ namespace nn::plan {
             }
         }
 
-        // Sets after how many tile rows an image's lines lie the same, and which rows
-        // repeat those a period before.
+        // Sets which rows repeat those a period before.
         void find_periods() {
-            const RowAxis& inner = source_.axes.back();
-            if (source_.axes.size() == 1) {  // rows alone: one tile row is a period
-                mark(0, inner.stride * inner.step);
-                return;
-            }
-            const RowAxis& outer = source_.axes[source_.axes.size() - 2];
-            int64_t lines = 32 / std::gcd<int64_t>(inner.room, 32);
-            lines *= 32 / std::gcd<int64_t>(lines * outer.stride * outer.step, 32);
-            periods_[0] = lines * inner.room / 32;
-            mark(0, lines * outer.stride * outer.step / 32);
-            if (periods_[1] != 0) {
+            mark(0, find_lines());
+            if (source_.axes.size() > 1 && periods_[1] != 0) {
                 mark(1, moved_);
             }
         }
@@ -1010,7 +1075,8 @@ namespace nn::plan {
 
         const RowSource source_;
         const int64_t tiles_, taps_;
-        // of the tile rows of the first image, and of a last one that rows end in
+        std::vector<Row> rows_;  // of the first image, and a last one that rows end in
+        // of those of them that no other one before is as
         std::vector<uint32_t> starts_, runs_;  // by tile row and tap; of reads_, copies
         std::vector<uint32_t> reads_;          // source tile rows
         std::vector<uint32_t> picked_;         // of each of reads_ the pattern
