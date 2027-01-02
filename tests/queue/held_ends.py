@@ -159,9 +159,10 @@ def ended(name, seconds=100):
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ask.add_argument("--only", default="", help="the ends whose names have this")
+    ask.add_argument("--part", default="1/1", help="K/N: every N-th end")
     asked = ask.parse_args()
-    wrong = 0
-    for name in ENDS:
+    wrong, (part, parts) = 0, (int(n) for n in asked.part.split("/"))
+    for name in list(ENDS)[part - 1 :: parts]:
         if asked.only in name and (problem := ended(name)):
             print(f"WRONG {name}: {problem}")
             wrong += 1
