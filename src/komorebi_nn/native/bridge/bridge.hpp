@@ -438,6 +438,8 @@ namespace knn {
             const Input& in, int dim, bool descending, int64_t count
         );
         // Positions of the elements that are not 0: [n, rank], i32. Waits.
+        // Places of `in` in sorted lines, or whether it is there: Device::search().
+        Tensor search(const Input& sorted, const Input& in, bool right, bool hits);
         Tensor nonzero(const Input& in);
         // Of `boxes` [4, n] fp32 in order, which stay (Device::nms): [n], i32.
         Tensor nms(const Input& boxes, double threshold);

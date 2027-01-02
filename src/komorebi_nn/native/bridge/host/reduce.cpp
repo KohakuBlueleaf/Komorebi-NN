@@ -414,6 +414,39 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::search(
+        const Operand& sorted,
+        const Operand& in,
+        bool right,
+        bool hits,
+        const Tensor& out
+    ) {
+        count("search");
+        tell(Call::search);
+        for (int c = 0; c < cards_; ++c) {
+            const Dims line = sorted.local(c), shape = in.local(c);
+            const std::vector<double> keys = read(sorted, c), x = read(in, c);
+            std::vector<double> found(x.size());
+            const int64_t n = line[line.size() - 1];
+            const int64_t m = line.size() == 1 ? x.size() : shape[shape.size() - 1];
+            const auto less = [](double a, double b) {
+                return !std::isnan(a) && (std::isnan(b) || a < b);
+            };
+            for (size_t e = 0; e < x.size(); ++e) {
+                const auto from = keys.begin() + static_cast<int64_t>(e) / m * n;
+                const auto at = (
+                    right ? std::upper_bound(from, from + n, x[e], less)
+                          : std::lower_bound(from, from + n, x[e], less)
+                );
+                found[e] = (
+                    hits ? at != from + n && *at == x[e]
+                         : std::isnan(x[e]) ? n : at - from
+                );
+            }
+            store(out, cards_, c, found);
+        }
+    }
+
     Tensor HostDevice::nonzero(const Operand& in) {
         count("nonzero");
         tell(Call::nonzero);

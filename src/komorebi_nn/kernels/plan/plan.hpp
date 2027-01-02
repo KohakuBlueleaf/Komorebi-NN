@@ -45,7 +45,8 @@ namespace nn::plan {
         move_uneven,  // blocks, by tables
         recode,
         solve,
-        sort_exchange
+        sort_exchange,
+        search
     };
 
     constexpr uint32_t kCoresAtMost = 256;  // of a card: a share is pages * a rank

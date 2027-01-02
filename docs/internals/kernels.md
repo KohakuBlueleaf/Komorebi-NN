@@ -1989,12 +1989,48 @@ What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over de
 | cumsum, bf16 | 35 / 410 | 72 / 1,936 | 85 / 411 | 260 / 1,938 |
 | cumsum, fp32 | 29 / 30,476 | 62 / 144,454 | 69 / 30,934 | 214 / 146,854 |
 
-A search of 65,536 elements and more in one sorted line (`searchsorted`, `bucketize`, `isin`) sorts both together,
-counts the line's own by a running sum and puts the counts back (`search_together`, `native/face/index.cpp`): 2^21 in
-2^21 take 9 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
-
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
+
+## A search
+
+`plan_search` (`plan/search.hpp`, `search/`) tells for each element how many of a sorted line lie before it
+(`searchsorted`, `bucketize`), or whether it is there (`isin`). Of a matrix each line has its own elements. Lines and
+elements become the 32-bit keys of a sort; a NaN that is sought lies behind all, as in torch, and NaNs in a line are its
+largest. An element stays with the core that read it, so no values make one core slower than another.
+
+Where the line's keys lie is chosen by what each way is reckoned to take:
+
+| the line | what a core does |
+|---|---|
+| held whole, at most 131,072 keys | reads it, makes the keys itself or reads them from a first command that made them once for all, and halves over them in L1. Short lines are held many at once and their elements share batches |
+| longer | a first command writes its keys and every 16th of them (or 32nd, to 1,024th) as samples. A core holds the samples; halving over them names a block, which is read from DRAM and halved too |
+| long, and few elements | halves over the line where it lies, one read an element and step |
+
+All three compute CPUs halve, each over its part of a batch of at most 1,024 elements. Unpack and math take four elements
+side by side, so that four loads are under way together, and keep 256 keys of a long line on their stacks, which are their
+own memory. Pack loads from as many places as a vector has lanes, and has nearly half of the elements. Both movers read
+blocks, each for half a batch, while compute halves for the next batch: three are under way.
+
+No core writes to another or waits for one, so there is no ring between cores. Within a core mover A gives compute its jobs
+in one order and compute does them in it; mover A waits only for what a job given before makes, and before it puts other
+keys in a slot it gives the jobs that end every batch begun. Before it leaves it takes every word mover B sends: one left
+in the ring would be the next command's. Samples lie in L1 as they will in DRAM, modulo 16: with a wide step a page has
+fewer than four.
+
+| One P150A, us of a call in a row, 2^21 fp32 in a line of | 128 | 4,096 | 65,536 | 2^19 | 2^21 | 2^24 |
+|---|---:|---:|---:|---:|---:|---:|
+| searchsorted, before / now | 4,130 / 519 | 4,134 / 546 | 4,237 / 776 | 5,088 / 2,450 | 8,496 / 2,806 | 43,104 / 3,772 |
+| bucketize, before / now | 4,103 / 519 | 4,104 / 545 | 4,184 / 776 | 5,052 / 2,434 | 8,448 / 2,799 | 43,081 / 3,789 |
+| isin, before / now | 5,963 / 648 | 9,297 / 721 | 10,092 / 1,066 | 11,593 / 3,012 | 16,156 / 4,487 | 63,140 / 17,814 |
+
+Before is one sort of both together and a running sum. `isin` sorts its tests first, which is most of it in the long lines;
+where tests x elements are at most 2^20 each test is held against every element instead. Beyond 131,072 keys most of the
+time goes with the blocks, a read of DRAM for each element.
+
+Others, before / now: 1,024 in 1024, 1,046 / 15; 1,024 in 65536, 1,242 / 24; 1,024 in 2097152, 1,260 / 95; 1024 lines of 2048, 8,552 / 960; 8 lines of 262144, 102,608 / 2,630; 65536 lines of 32, 3,700 / 670.
+
+`tests/queue/searches_in_torch.py` compares searches with the CPU's, beside every limit above, and prints what they cost.
 
 ## A running sum
 

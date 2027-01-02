@@ -30,6 +30,7 @@
 #include "kernels/plan/scan.hpp"
 #include "kernels/plan/solve.hpp"
 #include "kernels/plan/scatter.hpp"
+#include "kernels/plan/search.hpp"
 #include "kernels/plan/sort.hpp"
 #include "kernels/plan/window.hpp"
 #include "komorebi/abi/km_abi.h"
@@ -732,6 +733,7 @@ namespace knn {
             case Call::sort:
             case Call::scan:
             case Call::nonzero:
+            case Call::search:
             case Call::nms:
             case Call::solve:
             case Call::max_pool:
@@ -2266,6 +2268,21 @@ namespace knn {
                 plan::plan_solve(
                     see(a), see(b), upper, unit, see(out), at...
                 );
+            });
+    }
+
+    void CardDevice::search(
+        const Operand& sorted,
+        const Operand& in,
+        bool right,
+        bool hits,
+        const Tensor& out
+    ) {
+        run("search",
+            {sorted.base, in.base, out},
+            CallKey::of(right, hits, sorted, in, out),
+            [&](Views& see, auto&... at) {
+                plan::plan_search(see(sorted), see(in), right, hits, see(out), at...);
             });
     }
 
