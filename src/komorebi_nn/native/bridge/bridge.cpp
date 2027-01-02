@@ -147,7 +147,25 @@ namespace knn {
         Tensor terms;  // null once summed
         Tensor sum;    // null until then
         DType dtype;   // of the sum
+
+        Terms() {
+            ++opens_;
+        }
+
+        ~Terms() override {
+            opens_.fetch_sub(1, std::memory_order_release);
+        }
     };
+
+    std::unique_lock<std::mutex> Bridge::with_terms() {
+        std::unique_lock<std::mutex> lock(terms_lock_, std::try_to_lock);
+        if (!lock) {
+            device_->aside([&] {
+                lock.lock();
+            });
+        }
+        return lock;
+    }
 
     Bridge::Bridge(std::unique_ptr<Device> device, int64_t split_from) :
         device_(std::move(device)),
@@ -651,7 +669,7 @@ namespace knn {
 
     Tensor Bridge::combined(const Tensor& partial, DType dtype, bool open) {
         if (open && partial.placement.combine == Placement::kSum && is_float(dtype)) {
-            std::lock_guard<std::mutex> hold(terms_lock_);
+            const auto hold = with_terms();
             return opened(partial, dtype);
         }
         return exchanged(partial, placement_for(dtype, partial.shape), dtype);
@@ -709,7 +727,7 @@ namespace knn {
     }
 
     bool Bridge::has_terms(const Input& in) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         return is_open(in) && static_cast<Terms&>(*in.base.storage).terms;
     }
 
@@ -717,7 +735,7 @@ namespace knn {
         if (!is_open(in)) {
             return in;
         }
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         const auto& held = static_cast<const Terms&>(*in.base.storage);
         if (held.terms) {
             close_terms();
@@ -726,7 +744,7 @@ namespace knn {
     }
 
     Tensor Bridge::on_terms(const Expr& expr, Inputs inputs) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         std::vector<Operand> from;
         for (const Input& in : inputs) {
             Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
@@ -749,7 +767,7 @@ namespace knn {
     }
 
     Tensor Bridge::widened(const Input& in) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         const Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
         if (!terms || terms.dtype != DType::fp32) {
             return {};

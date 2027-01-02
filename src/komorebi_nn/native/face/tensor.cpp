@@ -567,16 +567,44 @@ namespace knn::face {
         return on;
     }
 
+    namespace {
+
+        // For whoever reads or changes a base that is open: that of a storage which two
+        // threads read is changed by the first of them.
+        class WithOpen {
+        public:
+            WithOpen() : lock_(shared(), std::defer_lock) {
+                if (Bridge::any_open() && !lock_.try_lock()) {
+                    bridge().device().aside([&] {
+                        lock_.lock();
+                    });
+                }
+            }
+
+        private:
+            static std::recursive_mutex& shared() {
+                static auto* const made = new std::recursive_mutex;
+                return *made;
+            }
+
+            std::unique_lock<std::recursive_mutex> lock_;
+        };
+
+    }  // namespace
+
     TtStorage& closed(const at::Tensor& t) {
         TtStorage& st = storage_of(t);
-        if (Bridge::is_open(st.base)) {
-            st.base = bridge().closed(st.base);
+        const WithOpen lock;
+        if (Bridge::any_open() && Bridge::is_open(st.base)) {
+            const Input was = st.base;  // open until the other stands here whole
+            st.base = bridge().closed(was);
         }
         return st;
     }
 
     void overwritten(const at::Tensor& t) {
         TtStorage& st = storage_of(t);
+        const WithOpen lock;
         if (st.constant && fills(t)) {
             st.constant.reset();
         }
@@ -614,6 +642,7 @@ namespace knn::face {
         const at::Tensor* b,
         const std::function<Value(Value, Value)>& f
     ) {
+        const WithOpen lock;
         std::vector<Input> from;
         for (const at::Tensor* t : {&a, b}) {
             if (t == nullptr) {
@@ -658,6 +687,7 @@ namespace knn::face {
     }
 
     bool widened(const at::Tensor& out, const at::Tensor& in) {
+        const WithOpen lock;
         const TtStorage& st = storage_of(in);
         const bool wider = (
             in.scalar_type() == at::kBFloat16 &&
@@ -954,11 +984,15 @@ namespace knn::face {
             return;
         }
         // an open gradient in another order of its dims: the same terms, still open
-        if (TtStorage& st = storage_of(src); Bridge::is_open(st.base) && fills(src)) {
-            if (const auto lie = composed(st.base, view_of(src))) {
-                share(st, storage_of(dst));
-                settle(dst, *lie);
-                return;
+        if (Bridge::any_open()) {
+            const WithOpen lock;
+            TtStorage& st = storage_of(src);
+            if (Bridge::is_open(st.base) && fills(src)) {
+                if (const auto lie = composed(st.base, view_of(src))) {
+                    share(st, storage_of(dst));
+                    settle(dst, *lie);
+                    return;
+                }
             }
         }
         Input from = elements(src);

@@ -616,8 +616,6 @@ def main():
         split_from=asked.split_from,
         memory=asked.memory and asked.memory << 20,
     )
-    if asked.cards > 1:  # two that read a sum still open across cards: a fault, not
-        STEPS.remove(P.at_once)  # of holding, which ends the process (Bridge::closed)
     ran, wrong, worst, rough, kinds = check(
         asked.seed,
         asked.programs,

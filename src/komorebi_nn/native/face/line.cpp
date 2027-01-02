@@ -264,7 +264,8 @@ namespace knn::face::line {
             const Numerics now = numerics::current();
             const Lock lock = locked();
             const bool goes_on = (
-                !broken_ && bridge_ == open && owner_ == std::this_thread::get_id() && items_.size() < kMost &&
+                !broken_ && bridge_ == open && owner_ == std::this_thread::get_id() &&
+                items_.size() < kMost &&
                 values_.size() + outside->size() <= kMostValues &&
                 now.fidelity == numerics_.fidelity && now.approx == numerics_.approx &&
                 now.strict == numerics_.strict

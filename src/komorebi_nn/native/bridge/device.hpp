@@ -364,6 +364,12 @@ namespace knn {
         virtual bool done(uint64_t event) = 0;
         virtual void wait(uint64_t event) = 0;
 
+        // Runs `wait`, which waits for another thread, without what that one may need:
+        // Python's lock.
+        virtual void aside(const std::function<void()>& wait) const {
+            wait();
+        }
+
         // Ends the device once every call is done: it takes no more. Tensors may still
         // be freed after it.
         virtual void close() {

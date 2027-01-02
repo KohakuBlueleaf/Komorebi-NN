@@ -680,6 +680,10 @@ namespace knn {
         }
     }
 
+    void CardMemory::aside(const std::function<void()>& wait) const {
+        queue_->aside(wait);
+    }
+
     void CardMemory::wait() {
         waiting::give();
         queue_->wait(queue_->last());

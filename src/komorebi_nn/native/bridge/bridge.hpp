@@ -141,6 +141,11 @@ namespace knn {
             return in.base.placement.kind == Placement::kPartial;
         }
 
+        // Whether there is an open tensor at all: false on one card, always.
+        static bool any_open() {
+            return opens_.load(std::memory_order_acquire) != 0;
+        }
+
         // Its terms are not summed yet.
         bool has_terms(const Input& in);
         // `in` with its terms summed, itself when it is not open.
@@ -748,7 +753,10 @@ namespace knn {
 
         // What an open tensor holds: its terms, then their sum.
         struct Terms;
+        inline static std::atomic<int64_t> opens_{0};  // of them there are
         std::mutex terms_lock_;
+        // Its lock. Who has it may wait for the cards.
+        std::unique_lock<std::mutex> with_terms();
         std::vector<std::weak_ptr<Terms>> open_;  // in the order they were made
         int64_t open_bytes_ = 0;                  // of a card, since the last sum
     };
