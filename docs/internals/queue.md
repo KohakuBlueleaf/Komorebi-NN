@@ -244,6 +244,20 @@ card has others to do, and given joined with those that go on from it (`face/lin
 
 `tests/queue/held_in_torch.py` holds random programs against the CPU, `held_ends.py` how a script may end.
 
+**Two threads that read one tensor.** A read may change what a tensor lies in: a constant or a file's bytes get their
+place, an open sum is closed, a convolution lays its weight by patches or an image by channels, a view that does not fit
+has the elements laid in their own order. So a storage has a latch (`face/tensor.hpp`), taken for a few words and never
+while anything is waited for:
+
+- who reads takes `lies()` once and works on that; who has laid the elements anew calls `relay()`, which does nothing where
+  another thread was first. Both did the work then, and both hold the right values;
+- a kept call's words hold the storages that they were made from, and the call is given those, not what the tensors lie
+  in by then; a compiled graph's list takes them where it compares how its inputs lie;
+- a call is not kept where another thread has laid any tensor anew since its first word: the next one like it is.
+
+A thread that writes a tensor while another reads it is the script's own race, as everywhere in torch.
+`tests/queue/first_steps.py` has two threads take the first step of a new model at once.
+
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
 planner or a key. `tests/queue/again.py` does it for every family at drawn shapes.

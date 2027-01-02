@@ -153,7 +153,7 @@ namespace knn::face {
                 if (!last_) {
                     return dw.reshape(sizes_);
                 }
-                const Input lies = storage_of(dw).base;  // it may be open
+                const Input lies = storage_of(dw).lies().base;  // it may be open
                 const Input made = (
                     lies.view == View::whole(lies.base.shape)
                         ? lies

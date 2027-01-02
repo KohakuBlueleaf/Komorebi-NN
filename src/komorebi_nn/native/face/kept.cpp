@@ -126,7 +126,6 @@ namespace knn::face::kept {
             return;
         }
         const TtStorage& st = storage_of(t);
-        const Tensor& base = st.base.base;
         if (is_new(t) && !learns) {  // the call's result, of an out= form
             put(3 | uint64_t{st.everywhere} << 8 | type << 16 |
                 uint64_t(t.dim()) << 32);
@@ -138,6 +137,8 @@ namespace knn::face::kept {
             }
             return;
         }
+        const std::lock_guard hold(st.latch);  // the words and the storage are of one
+        const Tensor& base = st.base.base;
         if (
             !st.base || st.pending.defined() || Bridge::is_open(st.base) ||
             base.storage->failure() != nullptr
@@ -175,11 +176,11 @@ namespace knn::face::kept {
         add_dims(base.shape);
         add_dims(view.sizes);
         add_dims(view.strides);
-        put(first_in(base.storage.get()));
+        put(first_in(base.storage));
         inputs_.push_back(&t);
     }
 
-    size_t Words::first_in(const Storage* storage) {
+    size_t Words::first_in(const std::shared_ptr<Storage>& storage) {
         constexpr size_t kFew = 16;
         const size_t next = storages_.size();
         storages_.push_back(storage);
@@ -190,9 +191,9 @@ namespace knn::face::kept {
             );
         }
         for (size_t k = first_.empty() ? 0 : next; k < next; ++k) {
-            first_.try_emplace(storages_[k], k);
+            first_.try_emplace(storages_[k].get(), k);
         }
-        return first_.try_emplace(storage, next).first->second;
+        return first_.try_emplace(storage.get(), next).first->second;
     }
 
     void Words::add_held(const at::Tensor& output) {
@@ -200,6 +201,7 @@ namespace knn::face::kept {
             return;
         }
         const TtStorage& st = storage_of(output);
+        const std::lock_guard hold(st.latch);
         fine = !is_block_float(st.base.dtype());  // a write stores it in full
         const auto role = static_cast<uint64_t>(st.base.base.storage->role.load());
         put(5 | uint64_t{st.shared.use_count() > 1} << 8 | uint64_t{st.plain} << 9 |
@@ -348,12 +350,17 @@ namespace knn::face::kept {
     }
 
     bool give(const Call& call, const Words& words, Outputs outputs, bool held) {
-        if (call.single && !held && line::hold(call.single, words.inputs(), outputs[0])) {
+        if (
+            call.single && !held &&
+            line::hold(call.single, words.storages(), outputs[0])
+        ) {
             ++store().given;
             return true;
         }
         const bool done = (
-            call.list->run_into(words.inputs(), outputs, held, words.drawn())
+            call.list->run_into(
+                words.inputs(), words.storages(), outputs, held, words.drawn()
+            )
         );
         store().given += done;
         return done;
@@ -361,12 +368,12 @@ namespace knn::face::kept {
 
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words) {
         if (call.single) {
-            if (auto result = line::hold(call.single, words.inputs())) {
+            if (auto result = line::hold(call.single, words.storages())) {
                 ++store().given;
                 return std::vector<at::Tensor>{std::move(*result)};
             }
         }
-        auto made = call.list->run_new(words.inputs(), words.drawn());
+        auto made = call.list->run_new(words.inputs(), words.storages(), words.drawn());
         if (!made) {
             return std::nullopt;
         }
@@ -585,9 +592,9 @@ namespace knn::face::kept {
         recorder_->eager = true;
         for (const at::Tensor* const t : words.inputs()) {
             inputs_.push_back(Note::of(*t));
-            if (const Tensor& base = storage_of(*t).base.base; base) {
-                recorder_->know(static_cast<const CardStorage&>(*base.storage));
-            }
+        }
+        for (const std::shared_ptr<Storage>& storage : words.storages()) {
+            recorder_->know(static_cast<const CardStorage&>(*storage));
         }
         for (const at::Tensor* const output : held) {
             const Tensor& base = storage_of(*output).base.base;
@@ -605,6 +612,9 @@ namespace knn::face::kept {
             return;
         }
         Recorder::current() = nullptr;  // it raised: it runs as it is from now on
+        if (!words_.still_hold()) {
+            return;
+        }
         auto call = std::make_shared<Call>();
         call->words.assign(words_.words().begin(), words_.words().end());
         put_away(std::move(call), words_.hash());
@@ -616,6 +626,9 @@ namespace knn::face::kept {
     ) {
         Recorder::current() = nullptr;
         const std::unique_ptr<Recorder> recorder = std::move(recorder_);
+        if (!words_.still_hold()) {  // the calls may have read what the words do not
+            return;                  // tell of: the next call like it is kept
+        }
         auto call = std::make_shared<Call>();
         call->words.assign(words_.words().begin(), words_.words().end());
         bool keeps = recorder->broken().empty() && recorder->steps() != 0;
@@ -643,7 +656,7 @@ namespace knn::face::kept {
                 continue;
             }
             keeps = t.is_privateuseone();
-            const TtStorage* const st = keeps ? &storage_of(t) : nullptr;
+            const auto st = keeps ? std::optional(storage_of(t).lies()) : std::nullopt;
             keeps = (
                 keeps && st->base && !Bridge::is_open(st->base) &&
                 recorder->holds(st->base.base)

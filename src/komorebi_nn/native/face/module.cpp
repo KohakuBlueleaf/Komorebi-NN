@@ -313,7 +313,7 @@ namespace knn::face {
 
         // "same", the dim of `t` it is split on, or "partial": a term on each card.
         std::string placement(const T& t) {
-            if (bridge().has_terms(storage_of(t).base)) {
+            if (bridge().has_terms(storage_of(t).lies().base)) {
                 return "partial";
             }
             const Input in = t.is_complex() ? elements(t) : factor(t);
@@ -357,7 +357,7 @@ namespace knn::face {
             TORCH_CHECK(
                 covers(t), "only a whole tensor can be placed, not a view of one"
             );
-            const DType held = storage_of(t).base.dtype();
+            const DType held = storage_of(t).lies().base.dtype();
             const bool block = is_block_float(held);
             TORCH_CHECK(
                 !block || !dim || at::maybe_wrap_dim(*dim, t.dim()) != t.dim() - 1,
@@ -390,7 +390,7 @@ namespace knn::face {
         }
 
         std::string format_of(const T& t) {
-            const DType held = storage_of(t).base.dtype();
+            const DType held = storage_of(t).lies().base.dtype();
             return name(is_block_float(held) ? held : input(t).dtype());
         }
 

@@ -64,7 +64,7 @@ namespace knn::face::line {
         public:
             std::optional<at::Tensor> hold(
                 const std::shared_ptr<const Single>& call,
-                Listed::Given given,
+                Listed::Held given,
                 const at::Tensor* into
             );
             void give(bool records);
@@ -243,7 +243,7 @@ namespace knn::face::line {
 
         std::optional<at::Tensor> Line::hold(
             const std::shared_ptr<const Single>& call,
-            Listed::Given given,
+            Listed::Held given,
             const at::Tensor* into
         ) {
             if (is_giver()) {
@@ -632,7 +632,7 @@ namespace knn::face::line {
 
     std::optional<at::Tensor> hold(
         const std::shared_ptr<const Single>& call,
-        Listed::Given given,
+        Listed::Held given,
         const at::Tensor* into
     ) {
         return g_on ? line().hold(call, given, into) : std::nullopt;

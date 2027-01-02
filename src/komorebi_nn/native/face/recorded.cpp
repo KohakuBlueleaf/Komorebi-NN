@@ -51,7 +51,9 @@ namespace knn::face {
         const auto free = py::call_guard<py::gil_scoped_release>();
         py::class_<Note>(m, "Note")
             .def_readonly("id", &Note::id)
-            .def("fits", &Note::fits)
+            .def("fits", [](const Note& of, const at::Tensor& given) {
+                return of.fits(given);
+            })
             .def("seen", &Note::seen)
             .def_property_readonly("bytes", [](const Note& n) {
                 return n.bytes;
@@ -101,14 +103,14 @@ namespace knn::face {
             ).def(
                 "holds",
                 [](const Recorder& r, const at::Tensor& t) {
-                    const TtStorage& st = storage_of(t);
+                    const Lies st = storage_of(t).lies();
                     return !st.base || r.holds(st.base.base);
                 }
             ).def("know", [](Recorder& r, const at::Tensor& t) {
-                if (Bridge::is_open(storage_of(t).base)) {
+                if (Bridge::is_open(storage_of(t).lies().base)) {
                     return;  // a call that reads it is one across cards
                 }
-                if (const TtStorage& st = based(t); st.base) {
+                if (const Lies st = based(t); st.base) {
                     r.know(static_cast<const CardStorage&>(*st.base.base.storage));
                 }
             });
@@ -127,7 +129,7 @@ namespace knn::face {
         m.def("is_part", &is_part);
         m.def("small_parts", &small_parts);
         m.def("is_open", [](const at::Tensor& t) {
-            return Bridge::is_open(storage_of(t).base);
+            return Bridge::is_open(storage_of(t).lies().base);
         });
         using Made = std::pair<std::vector<at::Tensor>, std::vector<at::Tensor>>;
         py::class_<Listed>(m, "Listed")
@@ -138,7 +140,9 @@ namespace knn::face {
                 std::vector<Note>,
                 const std::vector<at::Tensor>&>(),
                 free
-            ).def("fits", &Listed::fits, free).def("run", &Listed::run, free)
+            ).def("fits", [](const Listed& of, const Listed::Tensors& given) {
+                return of.fits(given);
+            }, free).def("run", &Listed::run, free)
             .def("moved", &Listed::moved, free)
             .def_property_readonly("steps", &Listed::steps)
             .def_property_readonly("inside", &Listed::inside)

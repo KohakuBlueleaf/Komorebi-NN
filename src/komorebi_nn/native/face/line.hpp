@@ -40,7 +40,7 @@ namespace knn::face::line {
     // given now.
     std::optional<at::Tensor> hold(
         const std::shared_ptr<const Single>& call,
-        Listed::Given given,
+        Listed::Held given,
         const at::Tensor* into = nullptr
     );
 

@@ -2,6 +2,7 @@
 // of the bridge. Views are PyTorch's own, sizes and strides over that storage.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -16,11 +17,50 @@ namespace knn::face {
 
     class Changing;  // face/random.hpp
 
+    // For a few words of one storage, never longer: who has it asks for no other lock,
+    // no card and no Python. Who waits for it lets go of Python's.
+    class Latch {
+    public:
+        Latch() = default;
+        // Of each storage its own.
+        Latch(const Latch&) {
+        }
+
+        Latch& operator=(const Latch&) {
+            return *this;
+        }
+
+        void lock() {
+            if (taken_.exchange(true, std::memory_order_acquire)) {
+                wait();
+            }
+        }
+
+        void unlock() {
+            taken_.store(false, std::memory_order_release);
+        }
+
+    private:
+        void wait();
+
+        std::atomic<bool> taken_{false};
+    };
+
+    // What the elements of a storage lie in, at one moment.
+    struct Lies {
+        Input base;
+        at::ScalarType dtype = at::kByte;
+        bool plain = false, shared = false;
+    };
+
     // What a storage on tt holds. torch's strides count its elements in one order, that
     // of a CPU tensor; `base` says where they lie: read in row-major order, its view
     // gives them in that order. A convolution's result, channels last on the cards, is
     // so an ordinary contiguous [N, C, H, W] in torch. Null until the first write: a
     // new tensor costs nothing and gets its place from its first value.
+    //
+    // A read may lay the elements anew, and two threads may read one tensor: so whoever
+    // reads takes lies(), once, and whoever lays anew what it has read calls relay().
     struct TtStorage {
         // First, so the device outlives base: a tensor may be freed after close().
         std::shared_ptr<Bridge> owner;
@@ -43,6 +83,19 @@ namespace knn::face {
         bool plain = false;
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
+
+        // Guards what is above it.
+        mutable Latch latch;
+
+        Lies lies() const;
+        // Lays in `next` what lay in `was`; false, with nothing done: it lies in
+        // something else by now. alone: nobody else has the memory of `next`.
+        bool relay(
+            const Input& was, Input next, bool plain = false, bool alone = false
+        );
+
+        // How often other threads than this one have laid a storage anew for a read.
+        static uint64_t laid_by_others();
 
         // While true on this thread, new storages are `everywhere`.
         static bool& everywhere_scope();

@@ -74,7 +74,10 @@ namespace knn::face {
 
         // The bytes of a storage as host memory of its logical dtype.
         T host_bytes(const T& any) {
-            TtStorage& st = closed(any);
+            const TtStorage& now = closed(any);
+            now.latch.lock();
+            const TtStorage st = now;
+            now.latch.unlock();
             if (st.pending.defined()) {
                 return st.pending;
             }
@@ -422,9 +425,10 @@ namespace knn::face {
         }
 
         bool is_bytes(const T& t) {
+            const Lies st = storage_of(t).lies();
             return (
-                t.scalar_type() == at::kByte && storage_of(t).dtype != at::kByte &&
-                !(storage_of(t).base && storage_of(t).base.dtype() == DType::u8)
+                t.scalar_type() == at::kByte && st.dtype != at::kByte &&
+                !(st.base && st.base.dtype() == DType::u8)
             );
         }
 
