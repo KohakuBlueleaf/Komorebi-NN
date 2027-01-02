@@ -102,6 +102,17 @@ def test_what_a_norm_with_a_weight_leaves(graph_of, name):
     assert sum(n.target in ends for n in nodes) == 1
 
 
+def written(x, w):
+    wide = x.to(torch.float32)
+    scaled = wide * torch.rsqrt(wide.pow(2).mean(-1, keepdim=True) + 1e-6)
+    return w * scaled.to(x.dtype)
+
+
+def test_a_written_out_norm_of_another_ones_result(graph_of):
+    nodes = graph_of(lambda x, w: written(written(x, w), w), on(2, 40, 64), on(64))
+    assert not any(n.target in (torch.rsqrt, "rsqrt") for n in nodes)
+
+
 # ---- products ----
 
 
@@ -388,3 +399,16 @@ def test_a_turn_lies_as_the_maps_that_read_it(graph_of, name):
     nodes = graph_of(call, x, on(1, 1, 40, 64, seed=1), on(1, 1, 40, 64, seed=2))
     (turn,) = [n for n in nodes if n.target is FORMULA]
     assert turn.meta.get("heads_first", False) == first
+
+
+# ---- sizes that are read from a tensor ----
+
+
+@pytest.mark.parametrize("mode", ["nearest", "bilinear", "bicubic"])
+def test_a_resize_to_a_size_that_is_read(graph_of, mode):
+    def call(x, size):
+        to = (max(int(size[0]), 1), int(size[1]))
+        return F.interpolate(x, size=to, mode=mode)
+
+    x = on(1, 2, 28, 28, dtype=WIDE)
+    graph_of(call, x, torch.tensor([40, 50]).to("tt"))
