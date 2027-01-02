@@ -401,7 +401,7 @@ def test_a_turn_lies_as_the_maps_that_read_it(graph_of, name):
     assert turn.meta.get("heads_first", False) == first
 
 
-# ---- sizes that are read from a tensor ----
+# ---- resizes ----
 
 
 @pytest.mark.parametrize("mode", ["nearest", "bilinear", "bicubic"])
@@ -411,4 +411,14 @@ def test_a_resize_to_a_size_that_is_read(graph_of, mode):
         return F.interpolate(x, size=to, mode=mode)
 
     x = on(1, 2, 28, 28, dtype=WIDE)
-    graph_of(call, x, torch.tensor([40, 50]).to("tt"))
+    nodes = graph_of(call, x, torch.tensor([40, 50]).to("tt"))
+    assert sum("upsample" in str(n.target) for n in nodes) == 1
+
+
+@pytest.mark.parametrize("how", [{"size": (40, 50)}, {"scale_factor": (2, 1.5)}])
+@pytest.mark.parametrize("mode", ["nearest", "nearest-exact", "bilinear", "bicubic"])
+def test_a_resize_stays_one_call(graph_of, mode, how):
+    x = on(1, 2, 28, 28, dtype=WIDE).requires_grad_()
+    nodes = graph_of(lambda x: F.interpolate(x, mode=mode, **how), x)
+    assert [str(n.target) for n in nodes if "upsample" in str(n.target)]
+    assert not any("index" in str(n.target) for n in nodes)

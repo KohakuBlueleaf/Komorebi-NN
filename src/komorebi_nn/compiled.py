@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 import torch
 from torch import fx
+from torch._decomp.decompositions import upsample_compute_output_size
 
 from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
@@ -934,14 +935,16 @@ def _own_kernels():
     for name in names - {"native_batch_norm"}:  # it writes its running means unsaid
         packet = getattr(torch.ops.aten, name, None)
         forms = [getattr(packet, form) for form in packet.overloads()] if packet else ()
-        # a "vec" form takes its sizes as int[]: left whole, it cannot be traced with
-        # sizes that are symbols, and taken apart it leads to the default form
-        found += [
-            f
-            for f in forms
-            if TAKEN_APART & f.py_kernels.keys() and not str(f).endswith(".vec")
-        ]
+        found += [f for f in forms if TAKEN_APART & f.py_kernels.keys()]
     return found
+
+
+def _resized(whole, x, output_size, *how):
+    """A resize by its "vec" form as `whole`, the form with a kernel. Torch's C++ way
+    takes no size that is a symbol, and its Python one picks elements by an index."""
+    *corners, factors = how
+    size = upsample_compute_output_size(x.shape, output_size, factors)
+    return whole(x, size, *corners, *(factors or [None] * len(size)))
 
 
 @contextlib.contextmanager
@@ -952,11 +955,15 @@ def _whole_operators():
         kept.append((form, dict(form.py_kernels)))
         for key in TAKEN_APART:
             form.py_kernels.pop(key, None)
+        if form._overloadname == "vec":
+            whole = functools.partial(_resized, form.overloadpacket.default)
+            form.py_kernels[torch._C.DispatchKey.CompositeImplicitAutograd] = whole
         form._dispatch_cache.clear()
     try:
         yield
     finally:
         for form, kernels in kept:
+            form.py_kernels.clear()
             form.py_kernels.update(kernels)
             form._dispatch_cache.clear()
 
