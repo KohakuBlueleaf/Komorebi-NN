@@ -3,7 +3,7 @@ more shapes than their room is given here, so that they take each other's place,
 handler's class, a formula, and their gradients, while a second Python thread computes
 with the device's own operators and a third calls the same kernels. Every result must
 be, bit for bit, the one the call gave with nothing beside it, and that one near the
-CPU's.
+CPU's; of the device's own operators near it, for calls given together round less often.
 
     KOMOREBI_NN_CARDS=2 kmr prebuild --cards 0,1 tests/kernels/own_on_card.py
     KOMOREBI_NN_CARDS=2 python tests/kernels/own_on_card.py   # one card: 1, --cards 0
@@ -160,9 +160,9 @@ class Beside(threading.Thread):
     """Calls `call` on `inputs` again and again until it is told to end, or the main
     thread does: a process that a limit stops must not go on using the cards."""
 
-    def __init__(self, call, inputs):
+    def __init__(self, call, inputs, near=0.0):
         super().__init__(daemon=True)
-        self.call, self.inputs = call, inputs
+        self.call, self.inputs, self.near = call, inputs, near
         self.right = [t.cpu() for t in call(*inputs)]
         self.calls = self.wrong = 0
         self.failure, self.end = None, threading.Event()
@@ -173,7 +173,7 @@ class Beside(threading.Thread):
             while not self.end.is_set():
                 got = [t.cpu() for t in self.call(*self.inputs)]
                 self.calls += 1
-                self.wrong += not all(map(torch.equal, got, self.right))
+                self.wrong += not off(got, self.right) <= self.near
         except Exception as error:  # noqa: BLE001 (reported)
             self.failure = error
 
@@ -241,7 +241,7 @@ def main():
         cases.append((learned, there, first))
 
     others = [torch.randn(256, 256, generator=dice).to(kind).to("tt") for _ in range(2)]
-    beside = [Beside(theirs, others), Beside(gated, others)]
+    beside = [Beside(theirs, others, 1e-2), Beside(gated, others)]
     for one in beside:
         one.start()
     rounds, different, until = 0, 0, time.monotonic() + seconds
