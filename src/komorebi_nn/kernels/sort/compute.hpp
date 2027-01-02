@@ -69,10 +69,10 @@ namespace nn {
         }
     }
 
-    // A page of keys back to values, in place, a bf16 as an fp32.
-    inline void to_values(uint32_t* at, uint8_t type, bool descending) {
+    // `n` keys back to values, in place, a bf16 as an fp32.
+    inline void to_values(uint32_t* at, uint32_t n, uint8_t type, bool descending) {
         const uint32_t down = descending ? 0xFFFFFFFF : 0;
-        for (uint32_t n = kPageItems; n != 0;) {
+        while (n != 0) {
             const size_t vl = __riscv_vsetvl_e32m4(n);
             Lanes x = __riscv_vle32_v_u32m4(at, vl);
             if (type == kU8) {
@@ -168,7 +168,7 @@ namespace nn {
     __attribute__((noinline)) bool sort_digit(
         const Pairs& x, const Pairs& y, uint32_t n, uint32_t shift
     ) {
-        alignas(4) static uint16_t next[256];  // in the CPU's own memory
+        alignas(4) uint16_t next[256];  // on the stack, in the CPU's own memory
         for (uint32_t d = 0; d < 256; d += 2) {
             *reinterpret_cast<uint32_t*>(next + d) = 0;
         }
@@ -472,7 +472,7 @@ namespace nn {
         const uint32_t keys = reinterpret_cast<uint32_t>(out.keys);
         for (uint32_t i = 0; i < pages && call.last; ++i) {
             uint32_t* const from = out.keys + i * kPageItems;
-            to_values(from, call.type, call.descending);
+            to_values(from, kPageItems, call.type, call.descending);
             narrowed(reinterpret_cast<uint32_t>(from), call.type);
             if (i != 0 && bytes != 4096) {
                 copy_words(from, out.keys + i * (bytes >> 2), bytes >> 2);

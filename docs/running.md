@@ -80,6 +80,79 @@ What is asked before the first use opens no card: `torch.tt.get_device_name()`, 
 and their like answer from the driver's files, also while another process trains. The total is then about 1 % from what
 an opening finds, and of a card that another process holds nothing is free.
 
+## A model larger than a card
+
+Two cards are one device (`komorebi_nn.mesh([0, 1])`, or `KOMOREBI_NN_CARDS=2`), and each keeps every weight whole while
+that fits: then no weight crosses between them. Where the weights do not fit, `model.to("tt")` splits as few of them as
+it must, each half on one card, and says so in a line on stderr. Nothing has to be changed in the script:
+
+```python
+import komorebi_nn as knn
+knn.mesh([0, 1])
+model.to("tt")      # "the weights take .. and a card has room for ..: 1 Embedding, 96 Linears of .. are split .."
+```
+
+- **Before anything goes up** the sizes of all tensors, in the type they will have, are held against the memory that is
+  free, less a tenth of a card for the work. `mesh([0, 1], work=0.2)` or `KOMOREBI_NN_WORK=0.2` leaves a fifth: for long
+  sequences, large images, or a backward that keeps many activations. A model that fits in no way raises
+  `torch.OutOfMemoryError` with the sizes, and nothing was moved. So does one that is too large for one card alone.
+- **What is split**: what saves the most memory for what then crosses. An embedding by its features; the two linears of a
+  feed-forward and the four of an attention together, so that what is between them stays on its card; the others by
+  themselves. Whether a call then works on the halves or has the weight gathered for it is decided call by call, by what
+  is sooner.
+- **Training** needs room for the gradients and the optimizer's state as well. They are known when the optimizer is made:
+  if they do not fit beside whole weights, more weights are split then, and their gradients and state with them. Make the
+  optimizer after `.to("tt")`, as always.
+- **Your own choice stays**: `knn.colwise(layer)`, `knn.rowwise(layer)` and `knn.replicate(layer)` on a module, before or
+  after `.to("tt")`.
+- **A model made on tt** (`with torch.device("tt"):`) comes layer by layer, and nobody knows yet how large it will be.
+  Once whole parameters have no more room, they are split as they come. `knn.fit(model)` afterwards chooses with the
+  whole model in view. It is also for a model beside which there is now more or less room; it returns what it split.
+- `state_dict`, `load_state_dict`, `torch.save`, `.to("cpu")` and `.to(dtype)` are as ever: a split tensor is an ordinary
+  one. Loading needs, for a moment, room for half of the largest tensor.
+
+What it costs, on two P150A whose memory was made small so that the weights take 1.8 times the room that a card has for
+them; bf16, the median of a step in ms, and GB on a card:
+
+| | one card, whole | two, whole | two, split | | crosses a step |
+|---|---:|---:|---:|---:|---:|
+| a language model of 12 layers, 4 x 1,024 tokens | 75 | 51 | 69 | 0.89 of 1.5 GB | 1.1 GB |
+| a video transformer of 12 layers, 7,800 tokens | 823 | 656 | 759 | 4.95 of 8.9 GB | 12.0 GB |
+| SDXL's U-Net, 2 images of 1,024 x 1,024 | 134 | 104 | 220 | 3.23 of 5.1 GB | 4.0 GB |
+| training 4 layers of the language model, AdamW | 137 | 119 | 121 | 1.11 of 2.0 GB | 3.4 GB |
+| training 3 layers of the video transformer | 827 | 662 | 682 | 4.09 of 7.7 GB | 14.9 GB |
+| training a smaller U-Net | | 239 | 378 | 2.19 of 3.9 GB | 6.6 GB |
+
+The fourth column is the weights, for training with AdamW's state, of what they take whole.
+
+A model on two cards that hold it whole is the quickest, so give it the room if there is any:
+[block floats](block_floats.md) halve the weights of linears.
+
+## What crosses between the cards
+
+```python
+with knn.profile(steps=5) as p:
+    for _ in range(5):
+        step()
+print(p.crossings())           # by module, the most bytes first
+print(p.crossings(fold=True))  # layers.0, layers.1, .. as one: layers.*
+p.crossed                      # every tensor: module, operator, kind, bytes, seconds
+```
+
+```
+1142 MB crossed between the cards, in 10.90 ms
+module                           operator      what               times        MB       ms
+model.layers.*.mlp.down_proj     linear        summed                12   805.306    5.376
+model.layers.*.mlp.gate_proj     linear        gathered              12   201.327    2.223
+model.layers.*.self_attn.q_proj  linear        weight gathered        5    41.943    0.557
+```
+
+`what` says what happened: a value was `gathered` on both cards, `moved` to a split along another dimension, or `summed`,
+each card having had its own terms; `weight gathered` is a weight that was split and that a call took whole. The bytes
+are those on the links, both ways. In a backward the module is the one whose forward made the step; the sums of many
+gradients cross in one exchange, whose time is shared by their bytes. Inside a compiled model the module is the
+outermost one. While no profile is on, nothing is noted.
+
 ## The first step of a compiled model
 
 `torch.compile` traces the whole model at its first call, and for a large one that is most of the wait: of 20 s for
@@ -214,6 +287,7 @@ Under another governor it may do nothing; `performance` holds the clock up by it
 | `KOMOREBI_NN_HOST_CLOCK` | how busy, of 1024, the kernel is to take a thread that gives calls for when it sets the clock of its CPU; `0` asks for nothing; unset, 768 ([the host's clock](#the-hosts-clock)) |
 | `KOMOREBI_NN_LOOKUP_COPIES` | `0` keeps no copies in rows of the weights that are looked up by an index ([what they take](internals/changes.md#better-for-a-user)) |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
+| `KOMOREBI_NN_WORK` | the part of each card left free for the work where a model is split because it does not fit ([a model larger than a card](#a-model-larger-than-a-card)); unset, 0.1 |
 | `KOMOREBI_NN_SPLIT_FROM` | the size in bytes from which a new tensor is split over two cards; unset, 4 MiB |
 
 `komorebi_nn.fallback_counts()` says what ran on the CPU, and `komorebi_nn.counters()` what the cards ran and exchanged.
@@ -243,6 +317,9 @@ random. A wrong order gives wrong values on a card and no error.
 `tests/queue/same_commands.py` writes down every command that four whole models give such a card and compares two trees:
 run it before a change of a planner is committed. A change that should not touch a plan differs in none; a constant
 that hid another of the same name once changed 13 commands of a kernel nobody had meant.
+
+`tests/queue/fitting_in_torch.py`, on two cards made small, runs, trains, saves and loads a model that fits on neither,
+against the CPU.
 
 Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py` says
 how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.

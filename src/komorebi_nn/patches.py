@@ -13,7 +13,7 @@ import torch
 from torch.nn.modules.module import register_module_parameter_registration_hook
 from torch.optim import adam, sgd
 
-from komorebi_nn import _C, placing
+from komorebi_nn import _C, fitting, placing
 from komorebi_nn.compiled import backend
 
 try:
@@ -70,10 +70,12 @@ def _autocast_on_tt(self, device_type, dtype=None, enabled=True, cache_enabled=N
 
 
 def _apply(self, fn, recurse=True):
-    """Module._apply with its new tensors whole on every card, and the module's
-    placements applied."""
+    """Module._apply with its new tensors whole on every card where they fit, else
+    split, and the module's placements applied."""
     outer = _C.everywhere_scope(True)
     try:
+        if not outer and recurse:
+            fn = fitting.moving(self, fn)
         result = _module_apply(self, fn, recurse)
     finally:
         _C.everywhere_scope(outer)
@@ -83,9 +85,20 @@ def _apply(self, fn, recurse=True):
 
 
 def _keep_everywhere(module, name, param):
-    """A parameter made on tt is kept whole on every card."""
+    """A parameter made on tt is kept whole on every card, where it fits."""
     if param is not None and param.device.type == "tt":
-        _C.keep_everywhere(param, True)
+        fitting.made_on_tt(module, name, param)
+
+
+def _with_room(make):
+    """Optimizer.__init__, which looks first whether its state has room."""
+
+    @functools.wraps(make)
+    def made(self, *args, **options):
+        make(self, *args, **options)
+        fitting.training(self)
+
+    return made
 
 
 def _fused_on_tt(many, fused):
@@ -247,5 +260,6 @@ def install():
     torch.amp.autocast_mode.autocast.__init__ = _autocast_on_tt
     torch.set_autocast_dtype("tt", torch.bfloat16)  # of this thread
     register_module_parameter_registration_hook(_keep_everywhere)
+    torch.optim.Optimizer.__init__ = _with_room(torch.optim.Optimizer.__init__)
     adam._multi_tensor_adam = _fused_on_tt(adam._multi_tensor_adam, adam._fused_adam)
     sgd._multi_tensor_sgd = _fused_on_tt(sgd._multi_tensor_sgd, sgd._fused_sgd)

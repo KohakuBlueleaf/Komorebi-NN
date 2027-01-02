@@ -15,6 +15,8 @@ SPLIT_FROM = 4 << 20
 #: The least utilization, of 1024, that the threads which give calls ask the kernel to
 #: clock their CPU for: the lowest of 512, 768 and 1024 that kept the clock up.
 HOST_CLOCK = 768
+#: The part of a card left free beside the weights where they are split to fit.
+WORK = 0.1
 #: Bytes of each pretended card of the host implementation.
 HOST_MEMORY = 32 << 30
 #: A card's memory by the beginning of the driver's card type, and what an opening keeps
@@ -27,6 +29,8 @@ COUNTS = "calls", "uploads", "downloads", "exchanges", "exchanged_bytes", "copie
 _lock = threading.RLock()
 _open = None  # the session.Cards under the open device
 _pretended = None  # a prebuild's, opened for a kernel's build() before any tensor
+_openings = 0
+_work = WORK  # the open cards'
 _left = None  # in a forked child, [what _open was] when its parent had opened the cards
 
 
@@ -89,14 +93,26 @@ def _visible():
     return [int(c) for c in os.environ.get("TT_VISIBLE_DEVICES", "").split(",") if c]
 
 
-def mesh(chips, shape=None, *, split_from=None, memory=None):
+def work_share():
+    """The part of each card that fitting.py leaves free for the work."""
+    return _work
+
+
+def openings():
+    """How many times cards were opened."""
+    return _openings
+
+
+def mesh(chips, shape=None, *, split_from=None, memory=None, work=None):
     """Opens the cards `chips` (a list of numbers) as one device and returns it. The
     same number of cards again returns the open one. `shape` is accepted and unused:
-    the cards form one row. `memory`: bytes to use of each card (default: all).
+    the cards form one row. `memory`: bytes to use of each card (default: all). `work`:
+    the part of a card, below 1, to leave free beside the weights where a model is split
+    because it does not fit (default: WORK).
 
     With KOMOREBI_NN_DEVICE=host the calls run on the CPU, as many pretended cards with
     `memory` each."""
-    global _open, _pretended
+    global _open, _openings, _pretended, _work
     chips = list(chips)
     if not chips:
         raise ValueError("komorebi_nn: no cards asked for")
@@ -112,9 +128,16 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     host_clock = _setting("KOMOREBI_NN_HOST_CLOCK", HOST_CLOCK)
     if memory is None:
         memory = _setting("KOMOREBI_NN_MEMORY", 0)
+    if work is None:  # of an open one it stays
+        told = float(os.environ.get("KOMOREBI_NN_WORK") or WORK)
+        work = _work if _C.cards() == len(chips) else told
+    if not 0 <= work < 1:
+        raise ValueError(f"komorebi_nn: work is a part of a card, 0 to 1; got {work}")
+    _work = work
     with _lock:
         if _C.cards() == len(chips):
             return torch.device("tt", 0)
+        _openings += 1
         if _C.cards() or not _on_cards():
             _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
         else:

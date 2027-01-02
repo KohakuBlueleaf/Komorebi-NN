@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "bridge/card/pages.hpp"
+#include "bridge/crossings.hpp"
 #include "bridge/hints.hpp"
 #include "bridge/numerics.hpp"
 #include "bridge/placing.hpp"
@@ -147,6 +148,7 @@ namespace knn {
         Tensor terms;  // null once summed
         Tensor sum;    // null until then
         DType dtype;   // of the sum
+        crossings::Maker maker;
 
         Terms() {
             ++opens_;
@@ -433,7 +435,13 @@ namespace knn {
                     );
                 });
             }
-            keep(base, copy, order, bits, by);
+            // A weight is split because there is no room for it whole: what is gathered of
+            // it goes after the call. Kept, it would be gone by the next step all the
+            // same, and leave the free memory in pieces.
+            const bool spread = base.storage->role == Storage::Role::spread;
+            if (!spread || at == base.placement) {
+                keep(base, copy, order, bits, by);
+            }
         }
         if (given) {
             recorder->copied(base, at, order, bits, by, copy);
@@ -639,8 +647,10 @@ namespace knn {
     std::vector<Tensor> Bridge::exchanged(
         std::span<const Tensor> in, Placement at, DType dtype
     ) {
+        const crossings::Exchange exchange;
         std::vector<Tensor> from, to, out;
         for (const Tensor& each : in) {
+            exchange.add(each, at, cards_);
             out.push_back(fresh(dtype, each.shape, at, each.layout == Layout::row));
             if (each.count()) {
                 from.push_back(each);
@@ -681,6 +691,7 @@ namespace knn {
         const auto held = std::make_shared<Terms>();
         held->terms = partial;
         held->dtype = dtype;
+        held->maker = crossings::Maker::here();
         open_.push_back(held);
         open_bytes_ += bytes_of(partial.dtype, partial.count());
         if (open_bytes_ > kMostOpen) {
@@ -697,9 +708,11 @@ namespace knn {
             }
         }
         for (const DType dtype : {DType::fp32, DType::bf16}) {
+            const crossings::Exchange exchange;
             std::vector<Tensor> terms, sums;
             for (const auto& one : left) {
                 if (one->dtype == dtype) {
+                    exchange.add(one->terms, kSame, cards_, one->maker);
                     terms.push_back(one->terms);
                     sums.push_back(fresh_sum(one->terms, dtype));
                     counters_.exchanged_bytes += (
@@ -1723,7 +1736,9 @@ namespace knn {
                 in, beside(in.shape(), at), Call::map, static_cast<int>(n), apart
             ));
         }
-        device_->map(program, operands, outputs);
+        with_room([&] {
+            device_->map(program, operands, outputs);
+        });
         for (size_t k = 0; k < results; ++k) {
             if (after[k]) {
                 moved(k, write(WriteOp::put, into[k].base, into[k].view, made[k]));
@@ -1789,7 +1804,9 @@ namespace knn {
             if (its == Storage::Role::data) {
                 return its;
             }
-            role = its == Storage::Role::placed ? its : role;
+            if (role != Storage::Role::placed && its != Storage::Role::weight) {
+                role = its;
+            }
         }
         return inputs.empty() ? Storage::Role::data : role;
     }
@@ -1873,9 +1890,10 @@ namespace knn {
     }
 
     Tensor Bridge::recoded(const Tensor& in, DType dtype) {
-        // rows are cut nowhere, their elements share exponents
+        // rows are cut between tiles alone, their elements share exponents
         const int last = in.shape.size() - 1;
-        const bool cut = in.placement == Placement::split(last);
+        const bool tiles = extent(in.shape[last], cards_, 0).size % 32 == 0;
+        const bool cut = in.placement == Placement::split(last) && !tiles;
         const bool lines = cards_ > 1 && part_empty(in.shape, in.placement, cards_);
         const Tensor from = cut || lines ? exchanged(in, kSame, in.dtype) : in;
         const Tensor out = fresh(dtype, from.shape, from.placement);
@@ -2081,7 +2099,9 @@ namespace knn {
         const Tensor out = (
             fresh(partial ? term_type(dtype) : dtype, out_shape, way.out)
         );
-        device_->reduce(op, from, dims, correction, out);
+        with_room([&] {
+            device_->reduce(op, from, dims, correction, out);
+        });
         return partial ? combined(out, dtype, open) : out;
     }
 
@@ -2139,7 +2159,9 @@ namespace knn {
         const Tensor out = (
             fresh(DType::fp32, shape, split ? Placement::partial(combine) : kSame)
         );
-        device_->norms(term, from, out);
+        with_room([&] {
+            device_->norms(term, from, out);
+        });
         return split ? combined(out, DType::fp32) : out;
     }
 
@@ -2172,7 +2194,9 @@ namespace knn {
         const Placement at = along(in, dim, 3);
         const Tensor out = fresh(dtype, in.shape(), at);
         if (out.count()) {
-            device_->softmax(operand(in, at, Call::softmax, 0), dim, log, out);
+            with_room([&] {
+                device_->softmax(operand(in, at, Call::softmax, 0), dim, log, out);
+            });
         }
         return out;
     }
@@ -2191,9 +2215,11 @@ namespace knn {
         const Tensor dx = fresh(dtype, y.shape(), at);
         if (dx.count()) {
             const Call call = Call::softmax_backward;
-            device_->softmax_backward(
-                operand(g, at, call, 0), operand(y, at, call, 1), dim, log, dx
-            );
+            with_room([&] {
+                device_->softmax_backward(
+                    operand(g, at, call, 0), operand(y, at, call, 1), dim, log, dx
+                );
+            });
         }
         return dx;
     }
@@ -2286,12 +2312,14 @@ namespace knn {
         const Tensor mean = fresh(DType::fp32, stats, at);
         const Tensor var = fresh(DType::fp32, stats, at);
         ++counters_.calls;
-        device_->statistics(
-            operand(in, at, Call::normalize, 0),
-            over,
-            Operand(mean, cards_),
-            Operand(var, cards_)
-        );
+        with_room([&] {
+            device_->statistics(
+                operand(in, at, Call::normalize, 0),
+                over,
+                Operand(mean, cards_),
+                Operand(var, cards_)
+            );
+        });
         return {permuted(Input(mean), back), permuted(Input(var), back)};
     }
 
@@ -2499,19 +2527,21 @@ namespace knn {
         };
         const Input mean = center && keep ? statistic() : Input{};
         const Input rstd = keep ? statistic() : Input{};
-        device_->normalize(
-            from,
-            by,
-            plus,
-            dims,
-            center,
-            eps,
-            located(y, at),
-            mean ? operand(mean, at, call, 4) : Operand{},
-            rstd ? operand(rstd, at, call, 5) : Operand{},
-            tail,
-            ones
-        );
+        with_room([&] {
+            device_->normalize(
+                from,
+                by,
+                plus,
+                dims,
+                center,
+                eps,
+                located(y, at),
+                mean ? operand(mean, at, call, 4) : Operand{},
+                rstd ? operand(rstd, at, call, 5) : Operand{},
+                tail,
+                ones
+            );
+        });
         return {y, mean, rstd};
     }
 
@@ -2552,7 +2582,9 @@ namespace knn {
             lines.push_back(std::move(to));
         }
         const Operand from = operand(x, at, Call::normalize, 0);
-        device_->statistics(from, dims, lines[0], lines[1]);
+        with_room([&] {
+            device_->statistics(from, dims, lines[0], lines[1]);
+        });
         const Tensor all = exchanged(own, kSame, f);
         std::vector<Input> read;
         Expr e;
@@ -2616,21 +2648,29 @@ namespace knn {
             terms.push_back(fresh(f, stats, Placement::partial()));
             sums.push_back(fresh_sum(terms.back(), f));
         }
-        device_->normalize_backward(
-            read(grad, 0),
-            read(x, 1),
-            read(mean, 2),
-            read(rstd, 3),
-            Operand{},
-            dims,
-            Operand{},
-            terms[0],
-            level ? terms[1] : Tensor{}
-        );
-        ++counters_.exchanges;
         with_room([&] {
-            device_->combine(terms, sums);
+            device_->normalize_backward(
+                read(grad, 0),
+                read(x, 1),
+                read(mean, 2),
+                read(rstd, 3),
+                Operand{},
+                dims,
+                Operand{},
+                terms[0],
+                level ? terms[1] : Tensor{}
+            );
         });
+        ++counters_.exchanges;
+        {
+            const crossings::Exchange exchange;
+            for (const Tensor& term : terms) {
+                exchange.add(term, kSame, cards_);
+            }
+            with_room([&] {
+                device_->combine(terms, sums);
+            });
+        }
         NormalizeGrads out;
         out.weight = wanted[1] ? Input(sums[0]) : Input{};
         out.bias = wanted[2] ? Input(sums[1]) : Input{};
@@ -2781,17 +2821,19 @@ namespace knn {
         };
         const Input dx = wanted[0] ? fresh_as(x, x.dtype(), shape, at) : Input{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
-        device_->normalize_backward(
-            from[0],
-            from[1],
-            from[2],
-            from[3],
-            from[4],
-            dims,
-            dx ? located(dx, at) : Operand{},
-            dw,
-            db
-        );
+        with_room([&] {
+            device_->normalize_backward(
+                from[0],
+                from[1],
+                from[2],
+                from[3],
+                from[4],
+                dims,
+                dx ? located(dx, at) : Operand{},
+                dw,
+                db
+            );
+        });
         if (terms) {
             dw = dw ? combined(dw, sums, open) : Tensor{};
             db = db ? combined(db, sums, open) : Tensor{};
@@ -3120,7 +3162,9 @@ namespace knn {
                 const Operand from_a = folded_inner(a, {col, inner->inner}, 0);
                 const Operand from_b = folded_inner(b, {br, inner->inner}, 1);
                 const Ending end = summing(from_a, from_b, part, sums);
-                device_->matmul(from_a, from_b, {}, {}, end, part);
+                with_room([&] {
+                    device_->matmul(from_a, from_b, {}, {}, end, part);
+                });
                 if (end.totals) {
                     *totals = combined(end.totals, dtype, open);
                 }
@@ -3195,7 +3239,9 @@ namespace knn {
         if (way.out.kind == Placement::kPartial) {
             const Tensor part = fresh(DType::fp32, shape, way.out);
             const Ending end = summing(from_a, from_b, part, sums);
-            device_->matmul(from_a, from_b, {}, {}, end, part);
+            with_room([&] {
+                device_->matmul(from_a, from_b, {}, {}, end, part);
+            });
             if (end.totals) {
                 *totals = combined(end.totals, dtype, open);
             }
@@ -3220,7 +3266,9 @@ namespace knn {
             const Placement at = beside(row.shape(), way.out);
             end.scale = operand(row, at, Call::matmul, 6);
         }
-        device_->matmul(from_a, from_b, row_of, more, end, out);
+        with_room([&] {
+            device_->matmul(from_a, from_b, row_of, more, end, out);
+        });
         if (end.totals) {
             *totals = end.totals;
         }
@@ -3288,7 +3336,9 @@ namespace knn {
         const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
         const bool sums = totals != nullptr && (partial || way.inputs[0] == kSame);
         const Ending end = summing(from_a, from_b, out, sums);
-        device_->matmul(from_a, from_b, {}, {}, end, out);
+        with_room([&] {
+            device_->matmul(from_a, from_b, {}, {}, end, out);
+        });
         if (end.totals) {
             *totals = partial ? combined(end.totals, dtype, open) : end.totals;
         }
@@ -3401,7 +3451,9 @@ namespace knn {
         const Operand out = new_image(dtype, shape, way.out);
         Window how = window;
         how.adjoint = phased;
-        device_->conv(from, taps, line, more, how, out);
+        with_room([&] {
+            device_->conv(from, taps, line, more, how, out);
+        });
         return image_of(out);
     }
 
@@ -3470,7 +3522,9 @@ namespace knn {
         const Operand from = image(grad, way.inputs[0], Call::conv_input_grad, 0);
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
         const Operand out = new_image(dtype, x_shape, way.out);
-        device_->conv_input_grad(from, by, window, out);
+        with_room([&] {
+            device_->conv_input_grad(from, by, window, out);
+        });
         return image_of(out);
     }
 
@@ -3516,7 +3570,9 @@ namespace knn {
             fresh(partial ? DType::fp32 : dtype, shape, permuted(way.out, last))
         );
         const Operand taps = permuted(Operand(out, cards_), back);
-        device_->conv_weight_grad(from, by, window, taps);
+        with_room([&] {
+            device_->conv_weight_grad(from, by, window, taps);
+        });
         const Tensor whole = partial ? combined(out, dtype, open) : out;
         return permuted(Input(whole, View::whole(shape)), back);
     }
@@ -3638,12 +3694,16 @@ namespace knn {
         if (Input heads = joined_heads(q, shape, way.out)) {
             const Operand out = located(heads, way.out);
             if (device_->takes(Call::attention, 4, out)) {
-                device_->attention(from[0], from[1], from[2], a, out, lse);
+                with_room([&] {
+                    device_->attention(from[0], from[1], from[2], a, out, lse);
+                });
                 return {heads, lse};
             }
         }
         const Operand out = new_like(q, shape, way.out, Call::attention, 4);
-        device_->attention(from[0], from[1], from[2], a, out, lse);
+        with_room([&] {
+            device_->attention(from[0], from[1], from[2], a, out, lse);
+        });
         return {result(out, q), lse};
     }
 
@@ -3701,19 +3761,21 @@ namespace knn {
             }
         }
         const Tensor dscores = learns ? fresh(q.dtype(), scores, way.out) : Tensor{};
-        device_->attention_backward(
-            from[0],
-            from[1],
-            from[2],
-            from[3],
-            from[4],
-            from[5],
-            a,
-            grads[0],
-            grads[1],
-            grads[2],
-            dscores ? Operand(dscores, cards_) : Operand{}
-        );
+        with_room([&] {
+            device_->attention_backward(
+                from[0],
+                from[1],
+                from[2],
+                from[3],
+                from[4],
+                from[5],
+                a,
+                grads[0],
+                grads[1],
+                grads[2],
+                dscores ? Operand(dscores, cards_) : Operand{}
+            );
+        });
         return {made[0], made[1], made[2], dscores ? Input(dscores) : Input{}};
     }
 
@@ -3746,7 +3808,9 @@ namespace knn {
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand indices = new_image(DType::i32, shape, at);
-        device_->max_pool(from, kernel, window, out, indices);
+        with_room([&] {
+            device_->max_pool(from, kernel, window, out, indices);
+        });
         return {image_of(out), image_of(indices)};
     }
 
@@ -3792,7 +3856,9 @@ namespace knn {
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand at_places = places != nullptr ? new_image(DType::i32, shape, at)
                                                     : Operand{};
-        device_->weigh(from, how, out, at_places);
+        with_room([&] {
+            device_->weigh(from, how, out, at_places);
+        });
         if (places != nullptr) {
             *places = image_of(at_places);
         }
@@ -4030,6 +4096,12 @@ namespace knn {
         with_room([&] {
             device_->gather(from, by, dim, out);
         });
+        // What is read of a table that is split for want of room lies as if that were
+        // whole: else all that follows would be split along its features.
+        const bool spread = in.base.storage->role == Storage::Role::spread;
+        if (spread && way.out.kind == Placement::kSplit && way.out.at != dim) {
+            return exchanged(out, placement_for(out.dtype, shape), out.dtype);
+        }
         return out;
     }
 
@@ -4151,6 +4223,49 @@ namespace knn {
             );
         }
         return {out, indices};
+    }
+
+    Tensor Bridge::search(
+        const Input& sorted, const Input& in, bool right, bool hits
+    ) {
+        ++counters_.calls;
+        usable(sorted);
+        usable(in);
+        const Dims &shape = in.shape(), &lines = sorted.shape();
+        const bool shared = lines.size() == 1;
+        require(
+            sorted.dtype() == in.dtype() && lines.count() != 0 &&
+                (shared || lines.size() == shape.size()),
+            "search: operands that it does not take"
+        );
+        std::vector<Way> ways;  // every element is independent
+        for (int i = 0; i < shape.size(); ++i) {
+            if (shape[i] >= cards_) {
+                const Placement at = Placement::split(i);
+                const bool whole = shared || i + 1 == shape.size();
+                ways.push_back({{whole ? kSame : at, at}, at, share(shape[i])});
+            }
+        }
+        ways.push_back({{kSame, kSame}, kSame});
+        const DType type = hits ? DType::u8 : DType::i32;
+        const auto made = static_cast<double>(bytes_of(type, shape.count()));
+        const double bytes = made + bytes_of(in.dtype(), shape.count());
+        constexpr double kAnElement = 64;  // of the vector unit's work
+        const Input inputs[] = {sorted, in};
+        const Way way = (
+            choose(ways, inputs, seconds(bytes, kAnElement * shape.count()), made)
+        );
+        const Tensor out = fresh(type, shape, way.out);
+        if (out.count()) {
+            device_->search(
+                operand(sorted, way.inputs[0], Call::search, 0),
+                operand(in, way.inputs[1], Call::search, 1),
+                right,
+                hits,
+                out
+            );
+        }
+        return out;
     }
 
     Tensor Bridge::nonzero(const Input& in) {

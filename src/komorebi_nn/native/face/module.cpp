@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "bridge/card/device.hpp"
+#include "bridge/card/pages.hpp"
 #include "bridge/hints.hpp"
 #include "bridge/host/host.hpp"
 #include "bridge/numerics.hpp"
@@ -22,6 +23,7 @@
 #include "face/packed.hpp"
 #include "face/random.hpp"
 #include "face/recorded.hpp"
+#include "face/whose.hpp"
 #include "queue/places.hpp"
 
 namespace knn::face {
@@ -352,29 +354,50 @@ namespace knn::face {
             return make(made, t.sizes(), t.scalar_type());
         }
 
-        // Puts `t`'s own storage at a placement, for good.
-        void place_(const T& t, std::optional<int64_t> dim) {
-            TORCH_CHECK(
-                covers(t), "only a whole tensor can be placed, not a view of one"
-            );
-            const DType held = storage_of(t).lies().base.dtype();
-            const bool block = is_block_float(held);
-            TORCH_CHECK(
-                !block || !dim || at::maybe_wrap_dim(*dim, t.dim()) != t.dim() - 1,
-                "a ",
-                name(held),
-                " weight is not split along its last dim, where 16 neighbours share an "
-                "exponent: split another dim, or store it as a block float unsplit"
-            );
-            const T moved = placed(t, dim);
-            TtStorage& st = storage_of(t);
-            st.base = storage_of(moved).base;
-            if (block) {
-                st.base = bridge().cast(st.base, held);
+        // Puts `t`'s own storage at a placement, for good: where the user wants it, or
+        // where the library has room for it.
+        void place_(const T& t, std::optional<int64_t> dim, bool placed) {
+            if (dim) {
+                const auto at = static_cast<int>(at::maybe_wrap_dim(*dim, t.dim()));
+                keep_split(t, {at, placed});
+            } else {
+                keep_everywhere(t, true);
             }
-            st.constant.reset();
-            st.everywhere = !dim;
-            keep_everywhere(t, st.everywhere);
+        }
+
+        int64_t on_card(const Tensor& base) {
+            const int64_t pages = Pages(base, bridge().cards(), 0).count();
+            return pages * bytes_of(base.dtype, kPageElements);
+        }
+
+        // Bytes that the fullest card holds of it, without copies kept beside it; 0
+        // until something is written.
+        int64_t held_bytes(const T& t) {
+            const Tensor base = storage_of(t).lies().base.base;
+            if (!base) {
+                return 0;
+            }
+            return on_card(base);
+        }
+
+        // What a new tensor will take of the fullest card, split on `dim` or whole.
+        int64_t bytes_on_card(
+            const std::vector<int64_t>& sizes,
+            at::ScalarType dtype,
+            const std::string& format,
+            std::optional<int> dim
+        ) {
+            const DType held = (
+                format == "bfp8"   ? DType::bfp8
+                : format == "bfp4" ? DType::bfp4
+                                   : held_as(dtype)
+            );
+            Dims shape = dims(sizes);
+            if (dtype == at::kComplexFloat) {
+                shape.push_back(2);
+            }
+            const Placement at = dim ? Placement::split(*dim) : Placement::same();
+            return on_card({held, layout_on_cards(held, shape), at, shape, nullptr});
         }
 
         // ---- block floats ----
@@ -386,7 +409,11 @@ namespace knn::face {
                 "block_float_ takes a whole floating point tensor, not a view of one"
             );
             const DType to = format == "bfp8" ? DType::bfp8 : DType::bfp4;
-            storage_of(t).base = cast(t, to);
+            TtStorage& st = storage_of(t);
+            const auto role = st.base ? st.base.base.storage->role.load()
+                                      : Storage::Role::data;
+            st.base = cast(t, to);
+            st.base.base.storage->role = role;
         }
 
         std::string format_of(const T& t) {
@@ -540,7 +567,7 @@ namespace knn::face {
             bridge().device().reset_peak();
         });
         // (operator or None, call, number, card, first core, cores, came, started,
-        // ended) of every command timed since the last
+        // ended, exchange or 0) of every command timed since the last
         m.def("time", [](bool on) {
             std::vector<Timed> all;
             {
@@ -559,7 +586,8 @@ namespace knn::face {
                         t.cores,
                         t.came,
                         t.started,
-                        t.ended
+                        t.ended,
+                        t.exchange
                     )
                 );
             }
@@ -619,7 +647,27 @@ namespace knn::face {
         m.def("everywhere_scope", [](bool on) {
             return std::exchange(TtStorage::everywhere_scope(), on);
         });
+        // New storages of this thread are split along `dim`, by the user's choice or
+        // for want of room; None: no longer.
+        m.def("along_scope", [](std::optional<int> dim, bool placed) {
+            TtStorage::along_scope() = {dim.value_or(-1), placed};
+        });
         m.def("keep_everywhere", &keep_everywhere, free);
+        m.def("held_bytes", &held_bytes, free);
+        m.def("bytes_on_card", &bytes_on_card, free);
+        m.def("enter_module", &enter_module);
+        // (exchange, operator or None, kind, of a weight, module or -1, bytes) of each
+        // tensor that crossed since the last
+        m.def("note_crossings", [](bool on) {
+            py::list rows;
+            for (const auto& c : note_crossings(on)) {
+                const py::object op = c.op ? py::object(py::str(c.op)) : py::none();
+                rows.append(
+                    py::make_tuple(c.exchange, op, c.kind, c.weight, c.module, c.bytes)
+                );
+            }
+            return rows;
+        });
         m.def("placement", &placement, free);
         m.def("placed", &placed, free);
         m.def("place_", &place_, free);
