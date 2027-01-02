@@ -107,6 +107,8 @@ Values between joined maps stay float32, so the results are not eager's to the b
 `torch.compile(model, backend="tt", options={"join": False})` keeps every call by itself, to compare. The same holds for
 a cast there and back that the script writes itself, `x.bfloat16().float()`, in a straight-through estimator or a
 quantiser made of casts: between joined maps it does not round, and with `"join": False` it does.
+Eager joins as well, while the card has other calls to do ([calls held](queue.md#from-a-call-to-the-queue)); there such a
+cast rounds.
 
 ## What a list does not hold
 

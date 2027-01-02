@@ -346,7 +346,7 @@ namespace knn::face {
 
         // out = `t` scaled by a number, on its terms where it is open.
         bool scaled(const T& t, const T& by, T& out, bool divides) {
-            if (t.is_cpu() || !Bridge::is_open(storage_of(t).base)) {
+            if (t.is_cpu() || !Bridge::is_open(storage_of(t).lies().base)) {
                 return false;
             }
             const auto n = number(by);

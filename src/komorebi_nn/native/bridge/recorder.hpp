@@ -139,6 +139,8 @@ namespace knn {
         int node = -1;
         // It is one operator's, which runs as it is where the list breaks.
         bool eager = false;
+        // What its commands were made of, of those that can be joined.
+        std::vector<Piece> pieces;
         // Maps are held back and joined; CardDevice::map makes `held`.
         bool joins = false;
         std::unique_ptr<HeldMaps> held;

@@ -648,6 +648,7 @@ def main():
 
     compiled.Graph.__init__ = noted
     orders.watch()  # each list is asked whether it is in order
+    knn._C.hold_calls(False)  # eager's joined calls may differ in the last bits
     wrong = 0
     for name in sys.argv[1:] or CASES:
         for dtype in (torch.float32, torch.bfloat16):

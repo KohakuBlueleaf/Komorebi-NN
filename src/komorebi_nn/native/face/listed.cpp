@@ -21,15 +21,17 @@ namespace knn::face {
 
     // ---- a tensor as it lay ----
 
-    const TtStorage& based(const at::Tensor& t) {
-        if (!closed(t).base) {
+    Lies based(const at::Tensor& t) {
+        Lies now = closed(t).lies();
+        if (!now.base) {
             elements(t);
+            now = storage_of(t).lies();
         }
-        return storage_of(t);
+        return now;
     }
 
     Note Note::of(const at::Tensor& t) {
-        const TtStorage& st = based(t);
+        const Lies st = based(t);
         Note note{
             t.sizes().vec(),
             t.strides().vec(),
@@ -40,7 +42,7 @@ namespace knn::face {
             st.base,
             0,
             {},
-            st.everywhere
+            storage_of(t).everywhere
         };
         if (!st.base) {
             return note;
@@ -56,11 +58,14 @@ namespace knn::face {
         return note;
     }
 
-    bool Note::fits(const at::Tensor& t) const {
+    bool Note::fits(const at::Tensor& t, std::shared_ptr<Storage>* storage) const {
         if (!seen(t) || t.storage_offset() != offset) {
             return false;
         }
-        const TtStorage& st = based(t);
+        const Lies st = based(t);
+        if (storage != nullptr) {
+            *storage = st.base.base.storage;
+        }
         const Tensor &was = base.base, &is = st.base.base;
         if (!st.base || id == 0) {
             return !st.base && id == 0;
@@ -181,19 +186,24 @@ namespace knn::face {
         return all;
     }
 
-    bool Listed::fits(const Tensors& given) const {
+    bool Listed::fits(const Tensors& given, Storages* storages) const {
         if (given.size() != inputs_.size() || owner_.lock() != bridge_if_open()) {
             return false;
         }
+        Storages held(given.size());
         for (size_t k = 0; k < given.size(); ++k) {
-            if (!inputs_[k].fits(given[k])) {
+            if (!inputs_[k].fits(given[k], &held[k])) {
                 return false;
             }
         }
-        return std::all_of(looked_.begin(), looked_.end(), [&](const auto& one) {
-            const auto& [k, looked] = one;
-            return storage_of(given[k]).base.base.storage->by_rows == looked.rows;
-        });
+        const bool as_looked =
+            std::all_of(looked_.begin(), looked_.end(), [&](const auto& one) {
+                return held[one.first]->by_rows == one.second.rows;
+            });
+        if (storages != nullptr) {
+            *storages = std::move(held);
+        }
+        return as_looked;
     }
 
     std::vector<size_t> Listed::moved(const Tensors& given) const {
@@ -224,20 +234,65 @@ namespace knn::face {
         return draws;
     }
 
-    std::optional<Listed::Storages> Listed::give(
-        Given given, const Tensors& numbers, std::vector<Draw>& draws
-    ) const {
-        Storages outside(ids_.size());
+    bool Listed::lay_inputs(Held given, Storages& outside) const {
         for (size_t k = 0; k < given.size(); ++k) {
             if (place_[k] == kNone) {
                 continue;
             }
             auto& storage = outside[place_[k]];
-            const auto& held = storage_of(*given[k]).base.base.storage;
+            const auto& held = given[k];
             if (storage != nullptr && storage != held) {
-                return std::nullopt;  // one storage then, two now
+                return false;
             }
             storage = held;
+        }
+        return true;
+    }
+
+    void Listed::lay_copies(Storages& outside) const {
+        for (size_t k = 0; k < copies_.size(); ++k) {
+            const Recorder::Copy& copy = copies_[k].copy;
+            Tensor base = copy.base;
+            base.storage = outside[copies_[k].of];
+            const Tensor made = (
+                bridge().kept(base, copy.at, copy.order, copy.bits, copy.by)
+            );
+            outside[ids_.size() - copies_.size() + k] = made.storage;
+        }
+    }
+
+    bool Listed::is_single() const {
+        const size_t result = place_.empty() ? kNone : place_.back();
+        return (
+            list_.steps.size() == 1 && outputs_.size() == 1 && result != kNone &&
+            std::find(place_.begin(), place_.end() - 1, result) == place_.end() - 1 &&
+            drawn_.empty() && told_.empty() && looked_.empty() &&
+            std::ranges::all_of(list_.inside, [](uint64_t bytes) {
+                return bytes == 0;
+            })
+        );
+    }
+
+    std::optional<Listed::Storages> Listed::outside_of(Held given) const {
+        Storages outside(ids_.size());
+        if (!lay_inputs(given, outside)) {
+            return std::nullopt;
+        }
+        try {
+            lay_copies(outside);
+        } catch (const OutOfMemory&) {
+            return std::nullopt;
+        }
+        return outside;
+    }
+
+    std::optional<Listed::Storages> Listed::give(
+        Held given, const Tensors& numbers, std::vector<Draw>& draws
+    ) const {
+        waiting::give();
+        Storages outside(ids_.size());
+        if (!lay_inputs(given, outside)) {
+            return std::nullopt;
         }
         auto* const generator = (
             static_cast<Generator*>(default_generator().unsafeGetGeneratorImpl())
@@ -253,15 +308,7 @@ namespace knn::face {
             }
         }
         try {
-            for (size_t k = 0; k < copies_.size(); ++k) {
-                const Recorder::Copy& copy = copies_[k].copy;
-                Tensor base = copy.base;
-                base.storage = outside[copies_[k].of];
-                const Tensor made = (
-                    bridge().kept(base, copy.at, copy.order, copy.bits, copy.by)
-                );
-                outside[ids_.size() - copies_.size() + k] = made.storage;
-            }
+            lay_copies(outside);
             Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
             for (size_t k = 0; k < outputs_.size(); ++k) {
                 if (place_[inputs_.size() + k] == kNone) {
@@ -307,10 +354,11 @@ namespace knn::face {
     std::optional<std::pair<Listed::Tensors, Listed::Tensors>> Listed::run(
         const Tensors& given, const Tensors& numbers
     ) const {
-        if (!fits(given)) {
+        Storages storages;
+        if (!fits(given, &storages)) {
             return std::nullopt;
         }
-        return run_new(pointers(given), numbers);
+        return run_new(pointers(given), storages, numbers);
     }
 
     std::vector<Listed::Seen> Listed::calls() const {
@@ -365,10 +413,10 @@ namespace knn::face {
     }
 
     std::optional<std::pair<Listed::Tensors, Listed::Tensors>> Listed::run_new(
-        Given given, const Tensors& numbers
+        Given given, Held lies, const Tensors& numbers
     ) const {
         std::vector<Draw> draws;
-        const auto outside = give(given, numbers, draws);
+        const auto outside = give(lies, numbers, draws);
         if (!outside) {
             return std::nullopt;
         }
@@ -387,10 +435,10 @@ namespace knn::face {
     }
 
     bool Listed::run_into(
-        Given given, Given outputs, bool held, const Tensors& numbers
+        Given given, Held lies, Given outputs, bool held, const Tensors& numbers
     ) const {
         std::vector<Draw> draws;
-        const auto outside = give(given, numbers, draws);
+        const auto outside = give(lies, numbers, draws);
         if (!outside) {
             return false;
         }

@@ -209,6 +209,7 @@ def main():
     asked = ask.parse_args()
     given = os.environ.get("TT_VISIBLE_DEVICES", "0,1").split(",")
     komorebi_nn.mesh([int(card) for card in given][: asked.cards], split_from=16)
+    _C.hold_calls(False)  # joined calls may differ in the last bits
     keeps = asked.cards == 1 and os.environ.get("KOMOREBI_NN_DEVICE") != "host"
     dtypes = torch.float32, torch.bfloat16
     runs = [*itertools.product((*EVENTS, *range(asked.mixes)), KINDS, dtypes)]

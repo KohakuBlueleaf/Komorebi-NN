@@ -5,6 +5,7 @@
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/placing.hpp"
+#include "face/digits.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -58,15 +59,8 @@ namespace knn::face {
                 return;
             }
             if (!a.is_floating_point()) {
-                const T sum = (
-                    at::sum(
-                        a.unsqueeze(-2) * b.mT().unsqueeze(-3),
-                        -1,
-                        false,
-                        out.scalar_type()
-                    )
-                );
-                out.copy_(given(bias) ? sum + *bias : sum);
+                const T more = given(bias) ? *bias : T();
+                out.copy_(integer_product(a, b, more, 1, 1, out.scalar_type()));
                 return;
             }
             settle(
@@ -110,9 +104,16 @@ namespace knn::face {
             std::vector<int64_t> sizes = a.sizes().vec();
             sizes.back() = b.size(-1);
             const auto type = out.scalar_type();
-            if (!out.is_floating_point() || a.size(-1) == 0) {
+            const bool whole = !a.is_floating_point() && !a.is_complex();
+            if (whole && a.size(-1) != 0 && a.scalar_type() == b.scalar_type()) {
                 // Integers take the factors as integers, as torch does.
-                const bool whole = !out.is_floating_point() && !out.is_complex();
+                const T r = (
+                    integer_product(a, b, self, alpha.toLong(), beta.toLong(), type)
+                );
+                fit(out, sizes);
+                return out.copy_(r);
+            }
+            if (!out.is_floating_point() || a.size(-1) == 0) {
                 const S by = whole ? S(alpha.toLong()) : alpha;
                 const S of = whole ? S(beta.toLong()) : beta;
                 const T p = at::matmul(a, b).mul(by);
@@ -1677,6 +1678,121 @@ namespace knn::face {
             return norm(y + forward(y), w2, b2);
         }
 
+        // What torch's bilinear and its gradients are made of: the sum over `sumdim` of
+        // the product of three operands, each with dims of size 1 where `expand` says
+        // so. torch takes one position of dim `along` at a time; here it is as many as
+        // leave what two operands make small, and these are the two whose product needs
+        // the least memory.
+        T trilinear(
+            const T& i1,
+            const T& i2,
+            const T& i3,
+            at::IntArrayRef expand1,
+            at::IntArrayRef expand2,
+            at::IntArrayRef expand3,
+            at::IntArrayRef sumdim,
+            int64_t along
+        ) {
+            constexpr int64_t kMost = 1 << 27;  // elements of what two of them make
+            const int64_t dims = i1.dim() + expand1.size();
+            const auto in = [](at::IntArrayRef some, int64_t d) {
+                return std::find(some.begin(), some.end(), d) != some.end();
+            };
+
+            struct Factor {
+                T x;
+                std::string dims;  // a letter for each
+
+                bool has(int64_t d) const {
+                    return dims.find(char('a' + d)) != std::string::npos;
+                }
+            };
+
+            std::vector<int64_t> sizes(dims, 1);
+            std::vector<Factor> factors;
+            const at::IntArrayRef expands[] = {expand1, expand2, expand3};
+            for (const T* const x : {&i1, &i2, &i3}) {
+                Factor factor{*x, {}};
+                for (int64_t d = 0; d < dims; ++d) {
+                    if (!in(expands[factors.size()], d)) {
+                        sizes[d] = std::max(sizes[d], x->size(factor.dims.size()));
+                        factor.dims += char('a' + d);
+                    }
+                }
+                factors.push_back(factor);
+            }
+            // The dims of the product of all factors but `last`, and its elements.
+            const auto pair = [&](size_t last) {
+                std::pair<std::string, double> made{{}, 1};
+                for (int64_t d = 0; d < dims; ++d) {
+                    const bool third = factors[last].has(d);
+                    const bool first = factors[(last + 1) % 3].has(d);
+                    if (
+                        (first || factors[(last + 2) % 3].has(d)) &&
+                        (third || !in(sumdim, d))
+                    ) {
+                        made.first += char('a' + d);
+                        made.second *= sizes[d];
+                    }
+                }
+                return made;
+            };
+            const int64_t all = sizes[along];
+            // What lies between the two products at a time, and then in all.
+            const auto held = [&](size_t last) {
+                const auto [made, elements] = pair(last);
+                const bool parts = made.find(char('a' + along)) != std::string::npos;
+                const double least = parts ? elements / all : elements;
+                return std::pair{
+                    std::max(least, std::min<double>(elements, kMost)), elements
+                };
+            };
+            size_t last = 2;
+            for (const size_t other : {0, 1}) {
+                if (held(other) < held(last)) {
+                    last = other;
+                }
+            }
+            const auto [middle, elements] = pair(last);
+            int64_t some = all;
+            if (elements > kMost && middle.find(char('a' + along)) != std::string::npos) {
+                some = std::clamp<int64_t>(kMost / (elements / all), 1, all);
+                some = some < 32 ? some : some / 32 * 32;  // whole tiles
+            }
+            std::string out;
+            for (int64_t d = 0; d < dims; ++d) {
+                if (!in(sumdim, d)) {
+                    out += char('a' + d);
+                }
+            }
+            std::vector<T> parts;
+            for (int64_t at = 0; at < all; at += some) {
+                const auto part = [&](const Factor& factor) {
+                    const size_t dim = factor.dims.find(char('a' + along));
+                    const bool whole = (
+                        dim == std::string::npos || factor.x.size(dim) == 1
+                    );
+                    return whole
+                        ? factor.x
+                        : factor.x.narrow(dim, at, std::min(some, all - at));
+                };
+                const Factor& a = factors[last == 0], & b = factors[last == 2 ? 1 : 2];
+                const Factor& c = factors[last];
+                const T two = (
+                    at::einsum(a.dims + "," + b.dims + "->" + middle, {part(a), part(b)})
+                );
+                const T three = (
+                    at::einsum(middle + "," + c.dims + "->" + out, {two, part(c)})
+                );
+                if (!parts.empty() && in(sumdim, along)) {
+                    parts[0] = parts[0] + three;
+                } else {
+                    parts.push_back(three);
+                }
+            }
+            return parts.size() == 1 ? parts[0] : at::cat(parts, out.find('a' + along));
+        }
+
     }  // namespace
 
     at::Tensor matmul_plus(
@@ -1806,6 +1922,7 @@ namespace knn::face {
     KNN_OPS(m) {
         op(m, "mm.out", &mm_out);
         op(m, "bmm.out", &bmm_out);
+        op(m, "_trilinear", &trilinear);
         op(m, "addmm.out", &addmm_out);
         op(m, "_addmm_activation.out", &addmm_activation_out);
         op(m, "baddbmm.out", &addmm_out);

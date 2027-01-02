@@ -29,9 +29,9 @@ over: the tinygrad device, the command line tools.
 - **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
   result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
   there, and `memory_format=torch.channels_last` is never needed for speed.
-- **Switches between kernels** (about 90 environment variables). Eight are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
+- **Switches between kernels** (about 90 environment variables). Nine are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
   `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`,
-  `KOMOREBI_NN_LOOKUP_COPIES`, `KOMOREBI_NN_HOST_CLOCK`.
+  `KOMOREBI_NN_LOOKUP_COPIES`, `KOMOREBI_NN_HOST_CLOCK`, `KOMOREBI_NN_HOLD`.
 - **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
 - **Limits on `gather`.** Any dim, any size; an index out of range raises.
 
@@ -64,11 +64,17 @@ over: the tinygrad device, the command line tools.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
   is the device's attention kernel. A call the kernel does not take (on the cards: a mask of a row a query beside
-  causal, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
+  causal, heads wider than 640, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do
+  not fit in memory. Of bf16 it rounds the weights to bf16 before they meet the values, so its error is near the
+  kernel's, 8e-3 of the result at HiFi2, and not 2e-3 as with weights in fp32, which took 13 times as long.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
   After its first step a convolution's weight lies on the card as its gradient does, which no script sees.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
+- **Products of integer matrices.** They are made by the matrix unit, of digits that it sums exactly
+  ([how](kernels.md#a-product-of-integers)): 800 x 1,600 by 800 takes 1.2 ms on one card and took 1.7 s. They wrap as before.
+- **`linear_cross_entropy` in chunks.** `batch_chunk_size` bounds its memory; on tt a chunk has at least the rows whose
+  logits fill 64 MB, or all. 1,536 rows asked for two at a time were 16,079 commands.
 
 ## Wrong gradients in earlier builds
 
@@ -106,10 +112,13 @@ These builds gave wrong gradients without an error. If a training of yours used 
   of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
   element-wise), they are where torch has them.
 - A bf16 average pool is such a product too, and so are the bf16 resizings but the nearest, and the gradients of all.
+- A bf16 average or resizing of images of fewer than 16 channels and more than 1,024 pixels is taken one dimension after
+  the other, and rounded after each.
 - `pixel_shuffle` and `pixel_unshuffle` of bf16 images with whole tiles of channels are one as well: an inf stays, a NaN
   comes out as inf or a large number, -0 and subnormals as 0. Every other value is as it was.
 - In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
   are as exact as ever.
+- Of several NaN under a window as large as the image the first one's place is given, not the last one's.
 - bf16 subnormals come out of a max pool and of a nearest resizing as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
 
 `torch.fft.ihfft2` and `ihfftn` over one dimension leave their `out=` as it was, here as on the CPU: torch 2.15 gives

@@ -147,7 +147,25 @@ namespace knn {
         Tensor terms;  // null once summed
         Tensor sum;    // null until then
         DType dtype;   // of the sum
+
+        Terms() {
+            ++opens_;
+        }
+
+        ~Terms() override {
+            opens_.fetch_sub(1, std::memory_order_release);
+        }
     };
+
+    std::unique_lock<std::mutex> Bridge::with_terms() {
+        std::unique_lock<std::mutex> lock(terms_lock_, std::try_to_lock);
+        if (!lock) {
+            device_->aside([&] {
+                lock.lock();
+            });
+        }
+        return lock;
+    }
 
     Bridge::Bridge(std::unique_ptr<Device> device, int64_t split_from) :
         device_(std::move(device)),
@@ -585,6 +603,10 @@ namespace knn {
         }
     }
 
+    void Bridge::with_room_for(const std::function<void()>& call) {
+        with_room(call);
+    }
+
     Tensor Bridge::fresh(
         DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
@@ -647,7 +669,7 @@ namespace knn {
 
     Tensor Bridge::combined(const Tensor& partial, DType dtype, bool open) {
         if (open && partial.placement.combine == Placement::kSum && is_float(dtype)) {
-            std::lock_guard<std::mutex> hold(terms_lock_);
+            const auto hold = with_terms();
             return opened(partial, dtype);
         }
         return exchanged(partial, placement_for(dtype, partial.shape), dtype);
@@ -705,7 +727,7 @@ namespace knn {
     }
 
     bool Bridge::has_terms(const Input& in) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         return is_open(in) && static_cast<Terms&>(*in.base.storage).terms;
     }
 
@@ -713,7 +735,7 @@ namespace knn {
         if (!is_open(in)) {
             return in;
         }
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         const auto& held = static_cast<const Terms&>(*in.base.storage);
         if (held.terms) {
             close_terms();
@@ -722,7 +744,7 @@ namespace knn {
     }
 
     Tensor Bridge::on_terms(const Expr& expr, Inputs inputs) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         std::vector<Operand> from;
         for (const Input& in : inputs) {
             Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
@@ -745,7 +767,7 @@ namespace knn {
     }
 
     Tensor Bridge::widened(const Input& in) {
-        std::lock_guard<std::mutex> hold(terms_lock_);
+        const auto hold = with_terms();
         const Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
         if (!terms || terms.dtype != DType::fp32) {
             return {};
@@ -3340,10 +3362,7 @@ namespace knn {
             x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
             (!bias || bias.dtype() == DType::bf16)
         );
-        // What lies beside the last channels in their tile may be a NaN, and fp32's
-        // times 0 is one: only the matrix unit makes 0 of it.
-        const bool joins = device_->joins_groups() && (halves || xs[1] % 32 == 0);
-        const Joined joined = joins && !phased
+        const Joined joined = device_->joins_groups() && !phased
             ? Joined::of(groups, ws[1], ws[0] / groups)
             : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};
@@ -3699,12 +3718,12 @@ namespace knn {
     }
 
     std::pair<Input, Input> Bridge::max_pool(
-        const Input& x,
-        const Dims& kernel,
-        const Window& window,
-        const Dims& spatial,
-        bool places
+        const Input& x, const Dims& kernel, const Window& window, const Dims& spatial
     ) {
+        const Dims all = x.shape(), in(all.begin() + 2, all.end());
+        if (!device_->pools(x.dtype(), in, kernel, window, spatial)) {
+            return {};
+        }
         Dims shape{x.shape()[0], x.shape()[1]};
         for (int64_t n : spatial) {
             shape.push_back(n);
@@ -3726,12 +3745,12 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        const Operand indices = places ? new_image(DType::i32, shape, at) : Operand{};
+        const Operand indices = new_image(DType::i32, shape, at);
         device_->max_pool(from, kernel, window, out, indices);
-        return {image_of(out), places ? image_of(indices) : Input{}};
+        return {image_of(out), image_of(indices)};
     }
 
-    Input Bridge::weigh(const Input& x, const Weighing& how) {
+    Input Bridge::weigh(const Input& x, const Weighing& how, Input* places) {
         if (!device_->weighs(x.dtype(), how)) {
             return {};
         }
@@ -3748,7 +3767,11 @@ namespace knn {
             shape.push_back(axis.out / axis.out_planes);
             taps *= axis.taps;
         }
+        require(how.located() == (places != nullptr), "weigh: places go with how");
         if (shape.count() == 0) {
+            if (places != nullptr) {
+                *places = fresh(DType::i32, shape, kSame);
+            }
             return fresh(x.dtype(), shape, kSame);
         }
         const Placement n = Placement::split(0), c = Placement::split(1);
@@ -3767,7 +3790,12 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::weigh, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        device_->weigh(from, how, out);
+        const Operand at_places = places != nullptr ? new_image(DType::i32, shape, at)
+                                                    : Operand{};
+        device_->weigh(from, how, out, at_places);
+        if (places != nullptr) {
+            *places = image_of(at_places);
+        }
         return image_of(out);
     }
 
@@ -4123,6 +4151,49 @@ namespace knn {
             );
         }
         return {out, indices};
+    }
+
+    Tensor Bridge::search(
+        const Input& sorted, const Input& in, bool right, bool hits
+    ) {
+        ++counters_.calls;
+        usable(sorted);
+        usable(in);
+        const Dims &shape = in.shape(), &lines = sorted.shape();
+        const bool shared = lines.size() == 1;
+        require(
+            sorted.dtype() == in.dtype() && lines.count() != 0 &&
+                (shared || lines.size() == shape.size()),
+            "search: operands that it does not take"
+        );
+        std::vector<Way> ways;  // every element is independent
+        for (int i = 0; i < shape.size(); ++i) {
+            if (shape[i] >= cards_) {
+                const Placement at = Placement::split(i);
+                const bool whole = shared || i + 1 == shape.size();
+                ways.push_back({{whole ? kSame : at, at}, at, share(shape[i])});
+            }
+        }
+        ways.push_back({{kSame, kSame}, kSame});
+        const DType type = hits ? DType::u8 : DType::i32;
+        const auto made = static_cast<double>(bytes_of(type, shape.count()));
+        const double bytes = made + bytes_of(in.dtype(), shape.count());
+        constexpr double kAnElement = 64;  // of the vector unit's work
+        const Input inputs[] = {sorted, in};
+        const Way way = (
+            choose(ways, inputs, seconds(bytes, kAnElement * shape.count()), made)
+        );
+        const Tensor out = fresh(type, shape, way.out);
+        if (out.count()) {
+            device_->search(
+                operand(sorted, way.inputs[0], Call::search, 0),
+                operand(in, way.inputs[1], Call::search, 1),
+                right,
+                hits,
+                out
+            );
+        }
+        return out;
     }
 
     Tensor Bridge::nonzero(const Input& in) {

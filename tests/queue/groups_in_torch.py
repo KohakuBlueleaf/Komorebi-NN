@@ -63,7 +63,8 @@ def main():
     parser.add_argument("--part", default="1/1", help="K/N: every N-th case")
     args = parser.parse_args()
     part, parts = (int(n) for n in args.part.split("/"))
-    komorebi_nn.mesh(range(args.cards), split_from=16)
+    if args.cards > 1:
+        komorebi_nn.mesh(range(args.cards), split_from=16)
     dice = torch.Generator().manual_seed(0)
     until, tried, seen, wrong = time.time() + args.seconds, 0, 0, 0
     for shape in IMAGES:

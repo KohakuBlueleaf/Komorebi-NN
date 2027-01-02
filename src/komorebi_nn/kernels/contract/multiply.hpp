@@ -481,6 +481,8 @@ namespace nn {
                 b = to;
             }
             const uint32_t channels = chunk.channels.count;
+            const bool last = p_.ends_at != 0 && chunk.block.run + 1 == p_.runs;
+            const uint32_t rest = last ? p_.ends_at : p_.rest;
             const uint32_t left = formats_.a[1], right = formats_.b[1];
             reconfig_data_format_srca(left);
             pack_reconfig_data_format(formats_.sums);
@@ -500,8 +502,8 @@ namespace nn {
                         copy_tile(left, k, 0);
                         copy_tile(right, k, 1);
                         const uint32_t channel = chunk.channels.first + k % channels;
-                        if (p_.rest != 0 && (channel + 1) % p_.each == 0) {
-                            MATH((mask_columns(p_.rest)));
+                        if (rest != 0 && (channel + 1) % p_.each == 0) {
+                            MATH((mask_columns(rest)));
                         }
                         MATH((add_products(pass)));
                     }

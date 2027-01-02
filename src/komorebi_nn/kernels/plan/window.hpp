@@ -9,7 +9,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 #include "../window/window.h"
 #include "contract.hpp"
@@ -75,14 +78,27 @@ namespace nn::plan {
 
     class WindowMaker {
         static constexpr uint32_t kTile = kWindowPage;
-        static constexpr int64_t kMostMoved = 128;        // taps
-        static constexpr int64_t kMostWeighed = 1 << 24;  // of all pixels
+        static constexpr int64_t kMostMoved = 255;  // taps
+        // Of two dims and more at once: a table of more rows, or of more taps in rows
+        // unlike all others, takes longer to make than one of each dim.
+        static constexpr int64_t kMostRows = 1 << 15;     // moved
+        static constexpr int64_t kMostSums = 1 << 14;     // weighed
+        static constexpr int64_t kMostRead = 1 << 14;     // moved
+        static constexpr int64_t kMostWeighed = 1 << 12;  // tiles of weights, not words
         static constexpr uint32_t kMostTiles = 128;  // of a pattern, in a core's L1
 
     public:
         // `strides`, `before`, `dilation`: of a pooling, for the places; else empty.
-        WindowMaker(const WindowAxes& axes, WindowWay way, const Window* pool) :
-            axes_(axes), way_(way), pool_(pool) {
+        // `card`: asked now and then whether to go on. `firsts`: where each window over
+        // the last dim, the only one, begins, if not as `pool` says.
+        WindowMaker(
+            const WindowAxes& axes,
+            WindowWay way,
+            const Window* pool,
+            const Card& card,
+            const std::vector<int64_t>* firsts = nullptr
+        ) :
+            axes_(axes), way_(way), pool_(pool), firsts_(firsts), card_(card) {
             for (const bool out : {false, true}) {
                 const auto planes = [&](int d) {
                     return out ? axes[d].out_planes : axes[d].in_planes;
@@ -116,11 +132,7 @@ namespace nn::plan {
             all.p.taps = std::min<int64_t>(taps, 255);
             if (
                 pixels == 0 || source > INT32_MAX ||
-                (
-                    way_ == kMoves
-                        ? taps > kMostMoved || (all.p.located && !reaches())
-                        : taps > kMostWeighed / pixels
-                ) ||
+                (way_ == kMoves && taps > kMostMoved) || (pool_ && !reaches()) ||
                 (pool_ && farthest() > 0xFFFF)
             ) {
                 return all;
@@ -130,7 +142,43 @@ namespace nn::plan {
                 std::tie(all.p.to_step, all.p.from_step) = steps(all.p.rows);
             }
             std::map<std::vector<uint32_t>, uint32_t> known;
+            const bool repeats = in_.count == 1 && out_.count == 1;
+            std::vector<Part> parts;
+            if (repeats) {
+                const auto wide = [](const WindowAxis& axis) {
+                    return axis.in > 1 || axis.out > 1;
+                };
+                const bool several = (
+                    std::count_if(axes_.begin(), axes_.end(), wide) > 1
+                );
+                const bool sums = way_ == kWeighs;
+                if (several && all.p.rows > (sums ? kMostSums : kMostRows)) {
+                    return all;
+                }
+                const int64_t most = sums ? kMostWeighed : kMostRead;
+                for (int64_t row = 0; row < all.p.rows; ++row) {
+                    card_.look();
+                    parts.push_back(part_of(row));
+                    if (several && rows_.count() * 32 * taps > most) {
+                        return all;
+                    }
+                }
+            }
+            std::vector<std::optional<Seen>> seen(rows_.count());
             for (int64_t row = 0; row < all.p.rows; ++row) {
+                card_.look();
+                if (repeats && seen[parts[row].like]) {
+                    const Seen& one = *seen[parts[row].like];
+                    const int64_t further = parts[row].base - one.tile;
+                    WindowRow line = one.line;
+                    line.base += further;
+                    line.place += further * 32;
+                    sources_ += one.sources;
+                    runs_ += one.runs;
+                    all.lines.push_back(line);
+                    continue;
+                }
+                const double sources = sources_, runs = runs_;
                 std::vector<uint32_t> words;
                 WindowRow line{};
                 if (way_ == kWeighs) {
@@ -147,6 +195,11 @@ namespace nn::plan {
                 }
                 line.pattern = found->second;
                 all.lines.push_back(line);
+                if (repeats) {
+                    seen[parts[row].like] = Seen{
+                        line, parts[row].base, sources_ - sources, runs_ - runs
+                    };
+                }
             }
             uint32_t low = all.p.tall;
             for (size_t row = all.lines.size(); row-- > 0;) {
@@ -169,6 +222,143 @@ namespace nn::plan {
         }
 
     private:
+        // A tile row that was made, and the image's tile it was counted from.
+        struct Seen {
+            WindowRow line;
+            int64_t tile;
+            double sources, runs;
+        };
+
+        // What a line of the result takes, or up to 32 places side by side of one: a
+        // number, the same for those that are alike but for `base`, and that.
+        struct Part {
+            int64_t like = -1, base = 0;
+        };
+
+        // Numbers what is the same.
+        class Numbers {
+        public:
+            int64_t of(const std::vector<int64_t>& what) {
+                const std::string_view key(
+                    reinterpret_cast<const char*>(what.data()), what.size() * 8
+                );
+                const auto found = known_.find(key);
+                if (found != known_.end()) {
+                    return found->second;
+                }
+                return known_.emplace(key, known_.size()).first->second;
+            }
+
+            int64_t count() const {
+                return known_.size();
+            }
+
+        private:
+            struct Hash {
+                using is_transparent = void;
+
+                size_t operator()(std::string_view key) const {
+                    return std::hash<std::string_view>()(key);
+                }
+            };
+
+            std::unordered_map<std::string, int64_t, Hash, std::equal_to<>> known_;
+        };
+
+        static int64_t bits(float w) {
+            return std::bit_cast<uint32_t>(w);
+        }
+
+        // Of line `line` of the result: `base` is the first line of the image it takes.
+        Part part_of_line(int64_t line) {
+            lines_.resize(axes_[0].out * axes_[1].out);
+            Part& part = lines_[line];
+            if (part.like >= 0) {
+                return part;
+            }
+            const int64_t z = line / axes_[1].out, y = line % axes_[1].out;
+            int64_t base = -1;
+            std::vector<int64_t> all;
+            for (int64_t a = 0; a < axes_[0].taps; ++a) {
+                for (int64_t b = 0; b < axes_[1].taps; ++b) {
+                    const int64_t za = axes_[0].at(z, a), yb = axes_[1].at(y, b);
+                    const bool there = za >= 0 && yb >= 0;
+                    const int64_t at = za * axes_[1].in + yb;
+                    base = base < 0 && there ? at : base;
+                    all.push_back(there ? at - base : INT64_MIN);
+                    if (way_ == kWeighs) {
+                        all.push_back(bits(
+                            axes_[0].weight[z * axes_[0].taps + a] *
+                            axes_[1].weight[y * axes_[1].taps + b]
+                        ));
+                    }
+                }
+            }
+            part.base = std::max<int64_t>(base, 0);
+            if (pool_) {
+                all.push_back(first_of({z, y, 0}) - part.base * axes_[2].in);
+            }
+            part.like = numbers_.of(all);
+            return part;
+        }
+
+        // Of `count` places of a line from `first` on: `base` is the first one taken.
+        Part part_of_columns(int64_t first, int64_t count) {
+            const WindowAxis& columns = axes_[2];
+            columns_.resize(columns.out);
+            Part& part = columns_[first];
+            if (part.like >= 0) {
+                return part;
+            }
+            const int64_t begin = first * columns.taps;
+            const int64_t end = begin + count * columns.taps;
+            const auto found = std::find_if(
+                columns.from.begin() + begin,
+                columns.from.begin() + end,
+                [](int32_t at) {
+                    return at >= 0;
+                }
+            );
+            part.base = found == columns.from.begin() + end ? 0 : *found;
+            std::vector<int64_t> all;
+            for (int64_t at = begin; at < end; ++at) {
+                const int32_t from = columns.from[at];
+                all.push_back(from < 0 ? INT64_MIN : from - part.base);
+                if (way_ == kWeighs) {
+                    all.push_back(bits(columns.weight[at]));
+                }
+            }
+            for (int64_t i = first; pool_ && i < first + count; ++i) {
+                all.push_back(first_of({0, 0, i}) - first_of({0, 0, 0}) - part.base);
+            }
+            part.like = numbers_.of(all);
+            return part;
+        }
+
+        // All that row `row` follows from but where in the image it lies: rows with one
+        // number have one pattern, `base`, a tile row of the image, further on.
+        Part part_of(int64_t row) {
+            const int64_t from = row * 32, count = count_of(row);
+            const int64_t wide = axes_[2].out, last = (from + count - 1) / wide;
+            const Part first = part_of_line(from / wide);
+            int64_t pixel = first.base * axes_[2].in;
+            std::vector<int64_t>& all = row_;
+            all.assign({count, 0, first.like});
+            if (from / wide == last) {  // one line: where in it is no matter
+                const Part columns = part_of_columns(from % wide, count);
+                pixel += columns.base;
+                all.push_back(columns.like);
+            } else {
+                all.push_back(-1 - from % wide);
+            }
+            all[1] = pixel % 32;
+            for (int64_t line = from / wide + 1; line <= last; ++line) {
+                const Part next = part_of_line(line);
+                all.insert(all.end(), {next.like, next.base - first.base});
+            }
+            return {rows_.of(all), pixel / 32};
+        }
+
         // Whether every place takes something.
         bool reaches() const {
             for (const WindowAxis& axis : axes_) {
@@ -286,6 +476,9 @@ namespace nn::plan {
 
         // The place of a result's first tap, outside the image too.
         int64_t first_of(const std::array<int64_t, 3>& at) const {
+            if (firsts_) {
+                return (*firsts_)[at[2]];
+            }
             const size_t n = pool_->stride.size(), missing = 3 - n;
             int64_t place = 0;
             for (size_t d = 0; d < 3; ++d) {
@@ -357,36 +550,14 @@ namespace nn::plan {
             float weight;
         };
 
-        // Sorts taps by tile and place. They come pixel after pixel, so a tile's are
-        // mostly in order: picked out a tile at a time.
+        // Sorts taps by tile and place.
         static void by_tile(std::vector<Tap>& taps) {
-            constexpr uint32_t kNone = 0xFFFFFFFF;
             const auto before = [](const Tap& a, const Tap& b) {
-                return a.place < b.place;
+                return std::pair(a.tile, a.place) < std::pair(b.tile, b.place);
             };
-            std::vector<Tap> sorted;
-            sorted.reserve(taps.size());
-            uint32_t tile = kNone;
-            for (const Tap& tap : taps) {
-                tile = std::min(tile, tap.tile);
+            if (!std::is_sorted(taps.begin(), taps.end(), before)) {
+                std::sort(taps.begin(), taps.end(), before);
             }
-            while (tile != kNone) {
-                const auto first = sorted.size();
-                uint32_t next = kNone;
-                for (const Tap& tap : taps) {
-                    if (tap.tile == tile) {
-                        sorted.push_back(tap);
-                    } else if (tap.tile > tile) {
-                        next = std::min(next, tap.tile);
-                    }
-                }
-                const auto begin = sorted.begin() + first;
-                if (!std::is_sorted(begin, sorted.end(), before)) {
-                    std::sort(begin, sorted.end(), before);
-                }
-                tile = next;
-            }
-            taps = std::move(sorted);
         }
 
         // A row's weights: three words each, source tile, place in M, bits; none: they
@@ -595,6 +766,7 @@ namespace nn::plan {
             std::vector<Made> made;
             size_t most = 1;
             for (const auto* words : order) {
+                card_.look();
                 Made& one = made.emplace_back();
                 for (size_t i = 0; i < words->size();) {
                     const uint32_t source = (*words)[i];
@@ -681,8 +853,13 @@ namespace nn::plan {
         const WindowAxes& axes_;
         const WindowWay way_;
         const Window* const pool_;
+        const std::vector<int64_t>* const firsts_;
+        const Card& card_;
         WindowPlanes in_, out_;
         double sources_ = 0, runs_ = 0;
+        std::vector<Part> lines_, columns_;  // those asked for so far
+        Numbers numbers_, rows_;
+        std::vector<int64_t> row_;  // part_of()'s, kept for its memory
     };
 
     // The windows a card has planned; their tables stay in its memory.

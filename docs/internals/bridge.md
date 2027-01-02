@@ -283,15 +283,16 @@ view in its `Input`. `into` names a map writing in place.
 | normalize, normalize_backward | `_native_batch_norm_legit` `_native_batch_norm_legit.no_stats` `native_group_norm` `native_group_norm_backward` `native_layer_norm` `native_layer_norm_backward` |
 | map with given statistics | `_native_batch_norm_legit_no_training` |
 | matmul; with alpha = beta = 1 and a sum of the result's shape, the sum in the same call | `addmm` `bmm` `mm` |
-| weigh in bf16, else matmul with weights made on the host | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` |
-| weigh without weights in bf16, else gather | `upsample_nearest2d.vec` |
+| two matmuls: of the two operands whose product is the smallest, then by the third; at most 2^27 elements between them at a time | `_trilinear` (`torch.nn.functional.bilinear` and its gradients) |
+| weigh in bf16, all dims at once or one after the other; else rows picked and a map for up to four taps, matmul in parts for more | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` |
+| weigh without weights in bf16, else a copy or gather a dim | `upsample_nearest2d.vec` |
 | matmul with weights made by map | `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad; at a stride conv by phases and weigh | `convolution` `convolution_backward` |
 | conv and weigh in bf16 with whole tiles of channels, else a view | `pixel_shuffle` `pixel_unshuffle` |
-| weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
-| weigh in bf16, else conv_input_grad with a weight of ones | `avg_pool2d_backward` |
-| max_pool; scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
+| the same; fp32 images of up to 65,536 pixels with whole tiles of channels: conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
+| the same with conv_input_grad | `avg_pool2d_backward` |
+| reduce for a window as large as the image; weigh without weights in bf16; max_pool for few taps with places or in fp32; else rows picked and a map (`face/pooling.cpp`); scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
 | view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
 | sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
 | move | `clone` `flip` (negative strides) `repeat` (strides of 0) |

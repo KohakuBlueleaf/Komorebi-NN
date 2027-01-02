@@ -163,6 +163,7 @@ namespace knn {
         open_(KNQ_LINES),
         log_(spec.log.empty() ? "" : "; the log: " + spec.log),
         waiting_(std::move(spec.waiting)),
+        aside_(std::move(spec.aside)),
         waited_(std::move(spec.waited)),
         ended_(std::move(spec.ended)),
         said_(std::move(spec.said)),
@@ -184,14 +185,23 @@ namespace knn {
 
     std::shared_ptr<CardStorage> Queue::allocate(std::span<const uint64_t> bytes) {
         auto storage = std::make_shared<CardStorage>(shared_from_this());
+        storage->parts.resize(cards_.size());
         Lock lock(mutex_);
+        take(*storage, bytes, lock);
+        return storage;
+    }
+
+    // With no room it throws, the lock let go; the storage keeps the parts it has.
+    void Queue::take(
+        CardStorage& storage, std::span<const uint64_t> bytes, Lock& lock
+    ) {
         for (size_t c = 0; c < cards_.size(); ++c) {
             Card& card = cards_[c];
-            auto& part = storage->parts.emplace_back();
+            auto& part = storage.parts[c];
             if (bytes[c] == 0) {
                 continue;
             }
-            const auto address = card.arena.take(bytes[c], storage->reads_);
+            const auto address = card.arena.take(bytes[c], storage.reads_);
             if (!address) {
                 const std::string message = (
                     "card " + std::to_string(c) + " has no room for " +
@@ -201,14 +211,78 @@ namespace knn {
                     std::to_string(card.arena.largest() * banks_) + ", of " +
                     std::to_string(card.spec.arena_bytes * banks_)
                 );
-                lock.unlock();  // the storage gives back the parts it has
+                lock.unlock();
                 throw OutOfMemory(message);
             }
             part = {*address, Arena::rounded(bytes[c])};
             card.allocated += part.bytes;
             card.peak = std::max(card.peak, card.allocated);
         }
+    }
+
+    bool Queue::leaves_little(std::span<const uint64_t> bytes) const {
+        constexpr uint64_t kSpare = 8;  // of the memory: one part stays free
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const Card& card = cards_[c];
+            const uint64_t asked = Arena::rounded(bytes[c]) + card.promised;
+            if (card.arena.free() < asked + card.spec.arena_bytes / kSpare) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool Queue::is_tight(std::span<const uint64_t> bytes) {
+        const Lock lock(mutex_);
+        return leaves_little(bytes);
+    }
+
+    std::shared_ptr<CardStorage> Queue::promise(
+        std::span<const uint64_t> bytes, size_t behind
+    ) {
+        {
+            Lock lock(mutex_);
+            if (
+                closed_ || timing_ || !lost_.empty() ||
+                next_ - 1 - arrived() < behind || leaves_little(bytes)
+            ) {
+                return nullptr;
+            }
+            for (size_t c = 0; c < cards_.size(); ++c) {
+                cards_[c].promised += Arena::rounded(bytes[c]);
+            }
+        }
+        auto storage = std::make_shared<CardStorage>(shared_from_this());
+        for (const uint64_t some : bytes) {
+            storage->parts.push_back({0, some == 0 ? 0 : Arena::rounded(some)});
+        }
+        storage->promised = true;
         return storage;
+    }
+
+    bool Queue::is_behind(size_t calls) {
+        const Lock lock(mutex_);
+        return !closed_ && next_ - 1 - arrived() >= calls;
+    }
+
+    void Queue::place(CardStorage& storage) {
+        std::vector<uint64_t> bytes;
+        for (const CardStorage::Part& part : storage.parts) {
+            bytes.push_back(part.bytes);
+        }
+        // whole or not at all: another holds what is taken until then
+        const std::shared_ptr<CardStorage> taken = allocate(bytes);
+        Lock lock(mutex_);
+        std::swap(storage.parts, taken->parts);
+        std::swap(storage.reads_, taken->reads_);
+        for (CardStorage::Part& part : taken->parts) {
+            part = {};
+        }
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            cards_[c].promised -= bytes[c];
+        }
+        storage.promised = false;
+        lock.unlock();  // before `taken` goes
     }
 
     void Queue::release(CardStorage& storage) {
@@ -218,7 +292,9 @@ namespace knn {
         uses.merge(storage.writes_);
         for (size_t c = 0; c < storage.parts.size(); ++c) {
             const auto& part = storage.parts[c];
-            if (part.bytes != 0) {
+            if (storage.promised) {
+                cards_[c].promised -= part.bytes;
+            } else if (part.bytes != 0) {
                 cards_[c].arena.give(part.address, part.bytes, uses);
                 cards_[c].allocated -= part.bytes;
             }
@@ -523,6 +599,11 @@ namespace knn {
         std::span<const std::shared_ptr<Storage>> outside,
         std::span<const uint32_t> words
     ) {
+        for (const auto& storage : outside) {
+            if (storage && static_cast<const CardStorage&>(*storage).promised) {
+                throw Error("a list is given a result that is still held");
+            }
+        }
         std::shared_ptr<CardStorage> inner;  // all that lies inside
         if (std::any_of(list.inside.begin(), list.inside.end(), [](uint64_t bytes) {
             return bytes != 0;
@@ -1345,6 +1426,16 @@ namespace knn {
         Lock lock(mutex_);
         notice(lock);
         return reaped_ >= call;
+    }
+
+    void Queue::look() const {
+        if (waiting_) {
+            waiting_();
+        }
+    }
+
+    void Queue::aside(const std::function<void()>& wait) const {
+        aside_ ? aside_(wait) : wait();
     }
 
     void Queue::wait(uint64_t call) {

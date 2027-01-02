@@ -168,7 +168,12 @@ namespace knn::host {
             const Operand&, const Dims&, const Window&, const Operand&, const Operand&
         ) override;
         bool weighs(DType dtype, const Weighing& how) override;
-        void weigh(const Operand& x, const Weighing& how, const Operand& out) override;
+        void weigh(
+            const Operand& x,
+            const Weighing& how,
+            const Operand& out,
+            const Operand& places
+        ) override;
         void move(const Operand&, const Tensor&) override;
         void write(WriteOp, const Operand&, const Operand&) override;
         Tensor relabel(const Tensor&, const Dims&, Placement) override;
@@ -180,6 +185,9 @@ namespace knn::host {
         ) override;
         void scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) override;
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
+        void search(
+            const Operand&, const Operand&, bool, bool, const Tensor&
+        ) override;
         Tensor nonzero(const Operand&) override;
         void nms(const Operand&, double, const Tensor&) override;
         void solve(const Operand&, const Operand&, bool, bool, const Tensor&) override;

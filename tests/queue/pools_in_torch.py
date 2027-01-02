@@ -1,5 +1,5 @@
-"""Max pooling from torch on the cards against the CPU: values, places and gradients, a
-small network trained on both, and what a pooling costs."""
+"""Pools and resizings from torch on the cards against the CPU: values, places and
+gradients, a small network trained on both, and what a pooling costs."""
 
 import argparse
 import sys
@@ -60,7 +60,150 @@ CASES = {
         FULL,
         lambda x, **a: F.adaptive_max_pool3d(x, (3, 3, 2), **a),
     ),
+    # images of few channels, one dim at a time
+    "few channels": (
+        (2, 3, 225, 311),
+        HALF,
+        lambda x, **a: F.max_pool2d(x, 3, 2, 1, **a),
+    ),
+    "few channels, fp32": (
+        (2, 3, 225, 311),
+        FULL,
+        lambda x, **a: F.max_pool2d(x, 3, 2, 1, **a),
+    ),
+    "large": ((1, 4, 1408, 1535), HALF, lambda x, **a: F.max_pool2d(x, 2, **a)),
+    "large, 64 channels": (
+        (1, 64, 1023, 896),
+        HALF,
+        lambda x, **a: F.max_pool2d(x, 3, 1, 1, **a),
+    ),
+    # windows of many taps, by levels
+    "many taps": (
+        (1, 2, 200, 333),
+        HALF,
+        lambda x, **a: F.max_pool2d(x, 31, 1, 15, **a),
+    ),
+    "many taps, dilated": (
+        (1, 33, 150, 97),
+        HALF,
+        lambda x, **a: F.max_pool2d(x, 11, 2, 5, 3, ceil_mode=True, **a),
+    ),
+    "many taps, fp32": (
+        (1, 2, 200, 333),
+        FULL,
+        lambda x, **a: F.max_pool2d(x, (100, 7), (3, 1), (50, 0), **a),
+    ),
+    "to 1 x 1": (
+        (2, 5, 1000, 777),
+        HALF,
+        lambda x, **a: F.adaptive_max_pool2d(x, 1, **a),
+    ),
+    "one side to 1": (
+        (2, 40, 301, 77),
+        FULL,
+        lambda x, **a: F.adaptive_max_pool2d(x, (1, 9), **a),
+    ),
+    "adaptive, large, fp32": (
+        (2, 3, 1536, 1100),
+        FULL,
+        lambda x, **a: F.adaptive_max_pool2d(x, (5, 7), **a),
+    ),
+    "side by side": ((2, 64, 224, 448), HALF, lambda x, **a: F.max_pool2d(x, 32, **a)),
+    "to 2 x 3": (
+        (1, 4, 1408, 1535),
+        HALF,
+        lambda x, **a: F.adaptive_max_pool2d(x, (2, 3), **a),
+    ),
+    "adaptive, large": (
+        (2, 3, 1536, 1100),
+        HALF,
+        lambda x, **a: F.adaptive_max_pool2d(x, (5, 7), **a),
+    ),
+    "3d, few channels": (
+        (2, 2, 9, 64, 75),
+        HALF,
+        lambda x, **a: F.max_pool3d(x, (3, 3, 3), 2, 1, **a),
+    ),
 }
+
+
+def resized(mode, **how):
+    """A resizing by `how`."""
+    corners = None if mode.startswith("nearest") or mode == "area" else False
+    return lambda x: F.interpolate(x, mode=mode, align_corners=corners, **how)
+
+
+# of these every place is a weighted sum
+SUMS = {
+    "average": lambda x: F.avg_pool2d(x, 3, 2, 1),
+    "average, ceil": lambda x: F.avg_pool2d(
+        x, (4, 3), (3, 2), 1, ceil_mode=True, count_include_pad=False
+    ),
+    "average, gaps": lambda x: F.avg_pool2d(x, 2, 5, divisor_override=3),
+    "average, many taps": lambda x: F.avg_pool2d(x, 15, 1, 7),
+    "adaptive to 7": lambda x: F.adaptive_avg_pool2d(x, 7),
+    "adaptive to 5 x 31": lambda x: F.adaptive_avg_pool2d(x, (5, 31)),
+    "adaptive, larger": lambda x: F.adaptive_avg_pool2d(x[..., :40, :40], (57, 130)),
+    "lp": lambda x: F.lp_pool2d(x.abs() + 1, 2, 3, 2),
+    "nearest": resized("nearest", scale_factor=0.6),
+    "nearest, larger": resized("nearest-exact", size=(333, 400)),
+    "nearest, twice": resized("nearest", scale_factor=2),
+    "bilinear": resized("bilinear", scale_factor=0.6),
+    "bilinear, larger": resized("bilinear", size=(331, 400)),
+    "bicubic": resized("bicubic", size=(97, 340)),
+    "antialiased": resized("bilinear", size=(64, 50), antialias=True),
+}
+IMAGES = {
+    "small": (2, 64, 56, 56),
+    "odd": (1, 33, 57, 91),
+    "few channels": (2, 3, 224, 225),
+    "large": (1, 3, 1408, 1023),
+    "largest": (1, 1, 2048, 2048),
+}
+
+
+def sums_wrong():
+    """What differs from the CPU, which is asked in float64, in sums and gradients."""
+    bad = 0
+    for image, shape in IMAGES.items():
+        for dtype in (HALF, FULL):
+            for name, call in SUMS.items():
+                x = torch.randn(shape, dtype=dtype)
+                on, wide = x.to("tt").requires_grad_(), x.double().requires_grad_()
+                got, right = call(on), call(wide)
+                grad = torch.randn(right.shape, dtype=dtype)
+                got.backward(grad.to("tt"))
+                right.backward(grad.double())
+                said = []
+                for what, a, b in (
+                    ("values", got.detach(), right.detach()),
+                    ("gradient", on.grad, wide.grad),
+                ):
+                    off = (a.cpu().double() - b).abs().max() / b.abs().max()
+                    if not off <= (2.0**-6 if dtype == HALF else 3e-6):
+                        said.append(f"{what} by {off:.1e}")
+                if said:
+                    bad += 1
+                    print(f"{name} of {image}, {str(dtype)[6:]}: {', '.join(said)}")
+    print(f"sums: {bad} wrong of {2 * len(IMAGES) * len(SUMS)}", flush=True)
+    for name, shape, call in (
+        ("3d", (2, 3, 9, 96, 70), lambda x: F.avg_pool3d(x, 3, 2, 1)),
+        (
+            "3d to 5 x 7 x 4",
+            (2, 3, 9, 96, 70),
+            lambda x: F.adaptive_avg_pool3d(x, (5, 7, 4)),
+        ),
+        ("trilinear", (1, 2, 4, 160, 130), resized("trilinear", scale_factor=0.6)),
+        ("a long line to 5", (8, 100000), lambda x: F.adaptive_avg_pool1d(x, 5)),
+    ):
+        for dtype in (HALF, FULL):
+            x = torch.randn(shape, dtype=dtype)
+            got, right = call(x.to("tt")).cpu().double(), call(x.double())
+            off = (got - right).abs().max() / right.abs().max()
+            if not off <= (2.0**-6 if dtype == HALF else 3e-6):
+                bad += 1
+                print(f"{name}, {str(dtype)[6:]}: by {off:.1e}", flush=True)
+    return bad
 
 
 def wrong(name):
@@ -69,7 +212,7 @@ def wrong(name):
     x = torch.randn(shape).mul(8).round().div(2).to(dtype)
     x.view(-1)[torch.randint(x.numel(), (9,))] = float("inf")
     x.view(-1)[torch.randint(x.numel(), (9,))] = float("-inf")
-    if name != "whole image":
+    if name not in ("whole image", "1d over all", "to 1 x 1", "one side to 1"):
         x.view(-1)[torch.randint(x.numel(), (9,))] = float("nan")
     on = x.to("tt").requires_grad_()
     x.requires_grad_()
@@ -154,6 +297,7 @@ def main():
         said = wrong(name)
         bad += bool(said)
         print(f"{name}: {'wrong: ' + said if said else 'right'}", flush=True)
+    bad += sums_wrong()
     bad += network()
     print(f"wrong {bad}, on the CPU {dict(komorebi_nn.fallback_counts())}", flush=True)
     if not args.no_times:

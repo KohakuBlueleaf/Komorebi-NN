@@ -91,6 +91,8 @@ namespace knn {
 
         // Drops the calls that are kept whole, which the bridge does not know of.
         bool (*forget_calls)() = nullptr;
+        // `call`, which takes memory, again after each thing dropped to make room.
+        void with_room_for(const std::function<void()>& call);
 
         int cards() const {
             return cards_;
@@ -137,6 +139,11 @@ namespace knn {
         // takes an open tensor.
         static bool is_open(const Input& in) {
             return in.base.placement.kind == Placement::kPartial;
+        }
+
+        // Whether there is an open tensor at all: false on one card, always.
+        static bool any_open() {
+            return opens_.load(std::memory_order_acquire) != 0;
         }
 
         // Its terms are not summed yet.
@@ -375,16 +382,16 @@ namespace knn {
             bool learns = false
         );
         // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
-        // output's spatial sizes. places: whether the second is asked for; else null.
+        // output's spatial sizes. Null where the device does not.
         std::pair<Input, Input> max_pool(
             const Input& x,
             const Dims& kernel,
             const Window& window,
-            const Dims& spatial,
-            bool places = true
+            const Dims& spatial
         );
-        // The image that `how` makes of x [N, C, ..]; null where the device does not.
-        Input weigh(const Input& x, const Weighing& how);
+        // The image that `how` makes of x [N, C, ..], and the places, i32, where it is
+        // located; null where the device does not.
+        Input weigh(const Input& x, const Weighing& how, Input* places = nullptr);
 
         // ---- move ----
 
@@ -438,6 +445,8 @@ namespace knn {
             const Input& in, int dim, bool descending, int64_t count
         );
         // Positions of the elements that are not 0: [n, rank], i32. Waits.
+        // Places of `in` in sorted lines, or whether it is there: Device::search().
+        Tensor search(const Input& sorted, const Input& in, bool right, bool hits);
         Tensor nonzero(const Input& in);
         // Of `boxes` [4, n] fp32 in order, which stay (Device::nms): [n], i32.
         Tensor nms(const Input& boxes, double threshold);
@@ -746,7 +755,10 @@ namespace knn {
 
         // What an open tensor holds: its terms, then their sum.
         struct Terms;
+        inline static std::atomic<int64_t> opens_{0};  // of them there are
         std::mutex terms_lock_;
+        // Its lock. Who has it may wait for the cards.
+        std::unique_lock<std::mutex> with_terms();
         std::vector<std::weak_ptr<Terms>> open_;  // in the order they were made
         int64_t open_bytes_ = 0;                  // of a card, since the last sum
     };

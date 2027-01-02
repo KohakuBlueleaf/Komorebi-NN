@@ -114,6 +114,16 @@ namespace knn::face::kept {
             return {inputs_.data(), inputs_.size()};
         }
 
+        // What each lay in when its words were made: who gives the call reads these.
+        std::span<const std::shared_ptr<Storage>> storages() const {
+            return {storages_.data(), storages_.size()};
+        }
+
+        // Whether no other thread has laid a tensor anew since the first word.
+        bool still_hold() const {
+            return since_ == TtStorage::laid_by_others();
+        }
+
         const std::vector<at::Tensor>& drawn() const {
             return drawn_;
         }
@@ -126,12 +136,13 @@ namespace knn::face::kept {
         }
 
         // The first input that lies in `storage`; the next one's number: none does.
-        size_t first_in(const Storage* storage);
+        size_t first_in(const std::shared_ptr<Storage>& storage);
 
         // As long as the call's lists are; on the stack for all but those.
         c10::SmallVector<uint64_t, 256> words_;
         c10::SmallVector<const at::Tensor*, 16> inputs_;
-        c10::SmallVector<const Storage*, 16> storages_;  // of each input
+        c10::SmallVector<std::shared_ptr<Storage>, 16> storages_;  // of each input
+        uint64_t since_ = TtStorage::laid_by_others();
         // Those of a long list, by which the first is found.
         std::unordered_map<const Storage*, size_t> first_;
         std::vector<at::Tensor> drawn_;

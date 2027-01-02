@@ -39,6 +39,13 @@ namespace knn {
         ) const override;
         int weight_bits() const override;
 
+        // Gives the calls, numbered by their nodes, to the thread's recorder, those
+        // together that can be. wanted: somebody else reads the result.
+        void join(
+            std::vector<Piece> pieces,
+            const std::function<bool(const Tensor& out)>& wanted
+        );
+
         bool joins_groups() const override {
             return true;
         }
@@ -178,16 +185,31 @@ namespace knn {
             const Operand&,
             const Operand&
         ) override;
+        bool pools(
+            DType dtype,
+            const Dims& in,
+            const Dims& kernel,
+            const Window& window,
+            const Dims& out
+        ) override;
         void max_pool(
             const Operand&, const Dims&, const Window&, const Operand&, const Operand&
         ) override;
         bool weighs(DType dtype, const Weighing& how) override;
-        void weigh(const Operand& x, const Weighing& how, const Operand& out) override;
+        void weigh(
+            const Operand& x,
+            const Weighing& how,
+            const Operand& out,
+            const Operand& places
+        ) override;
         void scatter(
             ScatterOp, const Tensor&, const Operand&, const Operand&, int
         ) override;
         void scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) override;
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
+        void search(
+            const Operand&, const Operand&, bool, bool, const Tensor&
+        ) override;
         Tensor nonzero(const Operand&) override;
         void nms(const Operand&, double, const Tensor&) override;
         void solve(const Operand&, const Operand&, bool, bool, const Tensor&) override;
@@ -245,6 +267,7 @@ namespace knn {
             const Tensor& out
         );
         HeldMaps& held_of(Recorder& recorder);
+        void conv_now(const HeldWindow& one);
 
         // The formula that a product ends with, and its second matrix and that one's
         // bias, where each result is of two sums.
@@ -342,6 +365,8 @@ namespace knn {
             bool together = false
         );
         nn::plan::Card estimated() const;
+        std::function<void()> asking() const;
+        std::unique_lock<std::mutex> planning();
         uint32_t keep(const std::vector<uint32_t>& words, int card);
         // Frees the tables of dropped plans: before a call is planned.
         void free_tables(int card);

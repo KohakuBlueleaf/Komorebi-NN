@@ -3,6 +3,7 @@
 // (kept.hpp).
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <span>
@@ -17,7 +18,7 @@
 namespace knn::face {
 
     // The storage of `t`, with a base from now on.
-    const TtStorage& based(const at::Tensor& t);
+    Lies based(const at::Tensor& t);
 
     // A tensor as it lay, without its values: sizes over a storage, and what lay in
     // that. Its memory is not held.
@@ -36,7 +37,10 @@ namespace knn::face {
         static Note of(const at::Tensor& t);
 
         // Whether `t` lies the same way.
-        bool fits(const at::Tensor& t) const;
+        // storage: takes what it lies in, as it was found.
+        bool fits(
+            const at::Tensor& t, std::shared_ptr<Storage>* storage = nullptr
+        ) const;
         // Whether `t` is seen the same way, wherever it lies in whatever storage.
         bool seen(const at::Tensor& t) const;
         // A tensor lying so over `storage`.
@@ -49,6 +53,8 @@ namespace knn::face {
     public:
         using Tensors = std::vector<at::Tensor>;
         using Given = std::span<const at::Tensor* const>;
+        using Storages = std::vector<std::shared_ptr<Storage>>;
+        using Held = std::span<const std::shared_ptr<Storage>>;
 
         // told: the outputs that are the host's, which numbers were drawn.
         Listed(
@@ -59,7 +65,11 @@ namespace knn::face {
         );
 
         // Whether every input lies as it did.
-        bool fits(const Tensors& given) const;
+        // storages: takes that of each, as it was found.
+        bool fits(
+            const Tensors& given,
+            std::vector<std::shared_ptr<Storage>>* storages = nullptr
+        ) const;
         // The inputs that are seen as they were but lie elsewhere.
         std::vector<size_t> moved(const Tensors& given) const;
 
@@ -72,16 +82,46 @@ namespace knn::face {
         // The same into `outputs`, with nothing written yet, for inputs that are known
         // to lie as they did; or into new ones. False or none: there is no room.
         // held: the outputs hold something, and are among the inputs.
+        // lies: the storage of each input when that was known.
         bool run_into(
-            Given given, Given outputs, bool held = false, const Tensors& numbers = {}
+            Given given,
+            Held lies,
+            Given outputs,
+            bool held = false,
+            const Tensors& numbers = {}
         ) const;
         std::optional<std::pair<Tensors, Tensors>> run_new(
-            Given given, const Tensors& numbers
+            Given given, Held lies, const Tensors& numbers
         ) const;
 
         size_t steps() const {
             return list_.steps.size();
         }
+
+        // ---- for a list of one call with one new result (line.hpp) ----
+
+        // The storages outside, the result's missing; none: there is no room.
+        std::optional<Storages> outside_of(Held given) const;
+
+        const Recording& list() const {
+            return list_;
+        }
+
+        const Note& result() const {
+            return outputs_[0];
+        }
+
+        // Where the storage of this id is among those outside; their count: nowhere.
+        size_t place_of(uint64_t id) const {
+            return std::find(ids_.begin(), ids_.end(), id) - ids_.begin();
+        }
+
+        size_t outside() const {
+            return ids_.size();
+        }
+
+        // Whether it is that, and no lookup and no draw is in it.
+        bool is_single() const;
 
         // Of the host's memory, and in each bank of the cards what the list holds.
         size_t bytes() const;
@@ -110,14 +150,16 @@ namespace knn::face {
         std::vector<Lying> values() const;
 
     private:
-        using Storages = std::vector<std::shared_ptr<Storage>>;
-
         static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
 
         // Gives the calls; each storage outside. None: no room, nothing done.
         std::optional<Storages> give(
-            Given given, const Tensors& numbers, std::vector<Draw>& draws
+            Held given, const Tensors& numbers, std::vector<Draw>& draws
         ) const;
+        // Sets the inputs' storages; false: one of then is two now.
+        bool lay_inputs(Held given, Storages& outside) const;
+        // The kept copies', made where there is none. May throw OutOfMemory.
+        void lay_copies(Storages& outside) const;
         // The list's draws at this run.
         std::vector<Draw> drawn(Generator& generator, const Tensors& numbers) const;
         // The outputs over the memory they were given.

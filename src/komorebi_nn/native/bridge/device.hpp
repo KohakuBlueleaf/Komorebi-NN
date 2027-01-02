@@ -92,6 +92,7 @@ namespace knn {
         scan,
         sort,
         nonzero,
+        search,
         nms,
         solve,
         count_
@@ -151,8 +152,8 @@ namespace knn {
     };
 
     // What a resizing or an average takes of an image, one Axis a spatial dim, whose
-    // weights are multiplied; without weights it is the elements as they are, a tap
-    // each. `id`: another for another.
+    // weights are multiplied; without weights the largest of them, so with a tap each
+    // the elements as they are. `id`: another for another.
     struct Weighing {
         struct Axis {
             int64_t in = 0, out = 0, taps = 0;
@@ -166,6 +167,14 @@ namespace knn {
         int64_t id = 0;
         std::vector<Axis> axes;
         int64_t each = 0;  // 0: a plane's channels lie together
+        // With places asked for, of one dim: where each window begins, outside too, and
+        // how far its taps are apart.
+        std::vector<int64_t> first{};
+        int64_t step = 1;
+
+        bool located() const {
+            return !first.empty();
+        }
 
         int64_t planes(bool out) const {
             int64_t all = 1;
@@ -356,6 +365,12 @@ namespace knn {
         virtual bool done(uint64_t event) = 0;
         virtual void wait(uint64_t event) = 0;
 
+        // Runs `wait`, which waits for another thread, without what that one may need:
+        // Python's lock.
+        virtual void aside(const std::function<void()>& wait) const {
+            wait();
+        }
+
         // Ends the device once every call is done: it takes no more. Tensors may still
         // be freed after it.
         virtual void close() {
@@ -543,9 +558,22 @@ namespace knn {
             const Operand& dv,
             const Operand& dscores
         ) = 0;
+
+        // Whether max_pool() takes images of `dtype` of these sizes, all of the spatial
+        // dims; else the face composes it.
+        virtual bool pools(
+            DType,
+            const Dims& /*in*/,
+            const Dims& /*kernel*/,
+            const Window&,
+            const Dims& /*out*/
+        ) {
+            return true;
+        }
+
         // The largest element under each window of x [N, C, ..]; padding never wins.
         // indices: i32, its row-major position in x's spatial dims (the first of
-        // equals); null: nobody asks for them.
+        // equals, the last NaN).
         virtual void max_pool(
             const Operand& x,
             const Dims& kernel,
@@ -560,8 +588,11 @@ namespace knn {
         }
 
         // out [N, C, ..] of x, of one dtype: each pixel the sum of those that `how`
-        // takes, times their weights. Images as max_pool's.
-        virtual void weigh(const Operand&, const Weighing&, const Operand&) {
+        // takes, times their weights, or without weights the largest of them. Images as
+        // max_pool's; places, i32, where `how` is located.
+        virtual void weigh(
+            const Operand&, const Weighing&, const Operand&, const Operand& /*places*/
+        ) {
             throw Error("this device weighs no images");
         }
 
@@ -622,6 +653,16 @@ namespace knn {
         ) = 0;
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
+        // For each element how many of its sorted line are less (right: nor equal), i32;
+        // or whether one equals it, u8. `sorted`: one line for all, or a line for each of
+        // the elements'.
+        virtual void search(
+            const Operand& sorted,
+            const Operand& in,
+            bool right,
+            bool hits,
+            const Tensor& out
+        ) = 0;
         virtual Tensor nonzero(const Operand& in) = 0;
         // `boxes` [4, n] fp32, on every card: all x1, all y1, x2, y2, in order. `flags`
         // [n] i32: 1 where no earlier box that stays overlaps it more than `threshold`.

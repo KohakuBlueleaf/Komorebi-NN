@@ -49,6 +49,7 @@ KNOWN = {
     "div.out": ([I32, I64, U8], "a complex number over 0"),
     "histc.out": ([BF16], "values on the border of two bins"),
     "polygamma.out": ([I32, I64], "at a pole"),
+    "bucketize.Tensor_out": ([U8], "values that are not sorted"),
     "searchsorted.Tensor_out": ([U8], "values that are not sorted"),
 }
 #: Their second results are places, which equal values have in any order.

@@ -1,6 +1,8 @@
 #include "face/tensor.hpp"
 
 #include <atomic>
+#include <mutex>
+#include <thread>
 
 #include <ATen/native/Resize.h>
 #include <c10/core/CPUAllocator.h>
@@ -11,6 +13,7 @@
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
 #include "face/kept.hpp"
+#include "face/line.hpp"
 #include "face/random.hpp"
 
 namespace knn::face {
@@ -210,57 +213,98 @@ namespace knn::face {
             return laid_as(fills(t) ? stored_shape(view_of(t)) : base.shape(), base);
         }
 
-        // The view of `t` in what its storage's elements lie in; they are laid in
-        // row-major order when it has none.
-        Input lying(const at::Tensor& t, Input& base) {
+        // The view of `t` in `base`, which its storage's elements lie in; they are laid
+        // in row-major order when it has none. own: `base` is the storage's own.
+        Input lying(const at::Tensor& t, const Input& base, bool own) {
             const View v = view_of(t);
             if (const auto in = composed(base, v)) {
                 return *in;
             }
-            storage_of(t).plain = true;
-            base = laid(t, base);
-            return {base.base, v};
+            const Input made = laid(t, base);
+            if (own) {  // laid by another meanwhile: this one is as good to read
+                storage_of(t).relay(base, made, true);
+            }
+            return {made.base, v};
+        }
+
+        std::atomic<uint64_t> g_laid{0};
+
+        uint64_t& laid_here() {
+            thread_local uint64_t count = 0;
+            return count;
+        }
+
+        void count_laid() {
+            ++laid_here();
+            g_laid.fetch_add(1, std::memory_order_relaxed);
         }
 
         // Gives the storage of `t` a base: its pending bytes, or undefined values, in
         // the shape `t` lies in when it covers the storage.
         void ensure_base(const at::Tensor& t) {
             TtStorage& st = storage_of(t);
-            if (st.base) {
-                return;
+            std::optional<double> constant;
+            at::Tensor pending;
+            at::ScalarType element = at::kByte;
+            {
+                const std::lock_guard hold(st.latch);
+                if (st.base) {
+                    return;
+                }
+                constant = st.constant;
+                pending = st.pending;
+                element = st.dtype;
             }
-            if (st.constant) {
-                const DType held = held_as(st.dtype);
-                Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(st.dtype))};
-                if (fills(t) && element_type(t.scalar_type()) == st.dtype) {
+            Bridge& b = bridge();
+            Input made;
+            if (constant) {
+                const DType held = held_as(element);
+                Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(element))};
+                if (fills(t) && element_type(t.scalar_type()) == element) {
                     shape = stored_shape(view_of(t));
                 }
+                made = b.filled(held, shape, *constant, place_for(t, held, shape));
+            } else {
+                const at::ScalarType logical = t.scalar_type();
+                element = element_type(logical);
+                const View v = view_of(t);
+                Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(element))};
+                if (fills(t)) {
+                    shape = stored_shape(v);
+                }
+                const DType held = held_as(logical);
                 const Placement place = place_for(t, held, shape);
-                st.base = bridge().filled(held, shape, *st.constant, place);
-                st.constant.reset();
+                if (pending.defined()) {
+                    at::Tensor host = pending.view(logical);
+                    host = logical == at::kComplexFloat ? at::view_as_real(host) : host;
+                    host = host.to(host_type(held)).contiguous();
+                    made = b.upload(host.data_ptr(), held, shape, place);
+                } else {
+                    made = b.empty(held, shape, place);
+                }
+            }
+            auto owner = bridge_if_open();
+            const std::lock_guard hold(st.latch);
+            if (st.base) {  // another thread's read came first
                 return;
             }
-            const at::ScalarType logical = t.scalar_type();
-            const at::ScalarType element = element_type(logical);
-            Bridge& b = bridge();
-            st.owner = bridge_if_open();
-            const View v = view_of(t);
-            Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(element))};
-            if (fills(t)) {
-                shape = stored_shape(v);
-            }
-            const DType held = held_as(logical);
-            const Placement place = place_for(t, held, shape);
-            if (st.pending.defined()) {
-                at::Tensor host = st.pending.view(logical);
-                host = logical == at::kComplexFloat ? at::view_as_real(host) : host;
-                host = host.to(host_type(held)).contiguous();
-                st.base = b.upload(host.data_ptr(), held, shape, place);
-                st.pending = at::Tensor();
-            } else {
-                st.base = b.empty(held, shape, place);
-            }
+            std::swap(st.owner, owner);
+            std::swap(st.base, made);
             st.dtype = element;
+            st.constant.reset();
+            st.pending = at::Tensor();  // `pending` holds it still
+            count_laid();
+        }
+
+        // What `t` lies in, once it lies in something and its terms are summed.
+        Lies settled(const at::Tensor& t) {
+            for (;;) {
+                Lies now = closed(t).lies();
+                if (now.base) {
+                    return now;
+                }
+                ensure_base(t);
+            }
         }
 
         // The dims of a storage of `count` elements that a view goes along: with them
@@ -297,7 +341,10 @@ namespace knn::face {
         // `t`, stays on its card.
         void place_constant(const at::Tensor& t, const Input& value) {
             TtStorage& st = storage_of(t);
-            if (!st.constant || element_type(t.scalar_type()) != st.dtype) {
+            if (
+                !st.constant || t.numel() == 0 ||
+                element_type(t.scalar_type()) != st.dtype
+            ) {
                 return;
             }
             const auto count = (
@@ -321,7 +368,7 @@ namespace knn::face {
         }
 
         // The base of a storage read as another dtype of the same width.
-        Input reinterpreted(const TtStorage& st, at::ScalarType dtype) {
+        Input reinterpreted(const Lies& st, at::ScalarType dtype) {
             const DType to = held_as(dtype), from = st.base.dtype();
             const bool bits = (
                 c10::elementSize(dtype) == 4 && c10::elementSize(st.dtype) == 4 &&
@@ -393,6 +440,7 @@ namespace knn::face {
 
     bool leave_bridge() {
         new (&g_lock) std::mutex;  // another thread of the parent may have held it
+        line::leave();
         if (g_bridge) {
             new std::shared_ptr<Bridge>(std::move(g_bridge));
             g_open = nullptr;
@@ -547,8 +595,15 @@ namespace knn::face {
             if (g_left) {
                 bridge();  // raises for it
             }
+            const auto is_open = [&] {
+                return st.owner.get() == which_is_open();
+            };
+            const auto is_now = [&] {  // another thread may just give it its base
+                const std::lock_guard hold(st.latch);
+                return is_open();
+            };
             TORCH_CHECK(
-                st.owner.get() == which_is_open(),
+                is_open() || is_now(),
                 "komorebi_nn: this tensor was on a device that has been closed; make "
                 "it "
                 "again on the open one"
@@ -562,22 +617,78 @@ namespace knn::face {
         return on;
     }
 
+    namespace {
+
+        bool same(const Input& a, const Input& b) {
+            return (
+                a.base.storage == b.base.storage && a.base.shape == b.base.shape &&
+                a.view == b.view
+            );
+        }
+
+    }  // namespace
+
+    void Latch::wait() {
+        for (int k = 0; k < 64; ++k) {
+            if (!taken_.exchange(true, std::memory_order_acquire)) {
+                return;
+            }
+        }
+        std::optional<pybind11::gil_scoped_release> release;
+        if (Py_IsInitialized() && PyGILState_Check()) {
+            release.emplace();
+        }
+        while (taken_.exchange(true, std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
+
+    Lies TtStorage::lies() const {
+        const std::lock_guard hold(latch);
+        return {base, dtype, plain, shared.use_count() > 1};
+    }
+
+    bool TtStorage::relay(const Input& was, Input next, bool as_plain, bool alone) {
+        std::shared_ptr<bool> with;  // freed, as what it lay in, after the latch is
+        const std::lock_guard hold(latch);
+        if (!same(base, was)) {
+            return false;
+        }
+        std::swap(base, next);
+        plain = plain || as_plain;
+        if (alone) {
+            std::swap(shared, with);
+        }
+        count_laid();
+        return true;
+    }
+
+    uint64_t TtStorage::laid_by_others() {
+        return g_laid.load(std::memory_order_relaxed) - laid_here();
+    }
+
     TtStorage& closed(const at::Tensor& t) {
         TtStorage& st = storage_of(t);
-        if (Bridge::is_open(st.base)) {
-            st.base = bridge().closed(st.base);
+        if (Bridge::any_open()) {
+            if (const Input was = st.lies().base; Bridge::is_open(was)) {
+                st.relay(was, bridge().closed(was));
+            }
         }
         return st;
     }
 
     void overwritten(const at::Tensor& t) {
         TtStorage& st = storage_of(t);
-        if (st.constant && fills(t)) {
-            st.constant.reset();
+        if (!fills(t)) {
+            return;
         }
-        if (Bridge::is_open(st.base) && fills(t)) {
-            st.base = Input{};
-            st.shared.reset();
+        Input was;
+        std::shared_ptr<bool> with;
+        const std::lock_guard hold(st.latch);
+        st.constant.reset();
+        if (Bridge::is_open(st.base)) {
+            std::swap(st.base, was);
+            std::swap(st.shared, with);
         }
     }
 
@@ -591,15 +702,18 @@ namespace knn::face {
             return false;
         }
         const auto held = host_type(held_as(t.scalar_type()));
-        st = TtStorage{};
-        st.constant = at::scalar_tensor(value, held).item<double>();
-        st.owner = bridge_if_open();
-        st.dtype = element_type(t.scalar_type());
+        TtStorage next;
+        next.constant = at::scalar_tensor(value, held).item<double>();
+        next.owner = bridge_if_open();
+        next.dtype = element_type(t.scalar_type());
+        const std::lock_guard hold(st.latch);
+        std::swap(st, next);
         return true;
     }
 
     std::optional<double> constant_of(const at::Tensor& t) {
         const TtStorage& st = storage_of(t);
+        const std::lock_guard hold(st.latch);
         return st.dtype == t.scalar_type() ? st.constant : std::nullopt;
     }
 
@@ -617,7 +731,7 @@ namespace knn::face {
             if (!t->is_privateuseone() || t->scalar_type() != out.scalar_type()) {
                 return false;
             }
-            const TtStorage& st = storage_of(*t);
+            const Lies st = storage_of(*t).lies();
             if (
                 !Bridge::is_open(st.base) || !fills(*t) || t->sizes() != a.sizes() ||
                 st.dtype != t->scalar_type()
@@ -653,7 +767,7 @@ namespace knn::face {
     }
 
     bool widened(const at::Tensor& out, const at::Tensor& in) {
-        const TtStorage& st = storage_of(in);
+        const Lies st = storage_of(in).lies();
         const bool wider = (
             in.scalar_type() == at::kBFloat16 &&
             held_as(out.scalar_type()) == DType::fp32
@@ -790,6 +904,7 @@ namespace knn::face {
 
     bool is_blank(const at::Tensor& t) {
         const TtStorage& st = storage_of(t);
+        const std::lock_guard hold(st.latch);
         return !st.base && !st.pending.defined() && !st.constant;
     }
 
@@ -814,7 +929,7 @@ namespace knn::face {
         ) {
             return false;
         }
-        const TtStorage &x = storage_of(a), &y = storage_of(b);
+        const Lies x = storage_of(a).lies(), y = storage_of(b).lies();
         if (!x.base || !y.base || Bridge::is_open(x.base) || Bridge::is_open(y.base)) {
             return false;
         }
@@ -834,7 +949,7 @@ namespace knn::face {
     }
 
     Input factor(const at::Tensor& t) {
-        const TtStorage& st = closed(t);
+        const Lies st = closed(t).lies();
         if (is_block_float(st.base.dtype()) && st.dtype == t.scalar_type()) {
             if (const auto in = composed(st.base, view_of(t)); in && t.numel() != 0) {
                 return *in;
@@ -844,15 +959,15 @@ namespace knn::face {
     }
 
     Input elements(const at::Tensor& t) {
-        TtStorage& st = closed(t);
         if (t.numel() == 0) {
+            closed(t);
             const View v = view_of(t);
             const DType held = held_as(t.scalar_type());
             return {bridge().empty(held, v.sizes, {}), View::whole(v.sizes)};
         }
-        ensure_base(t);
+        const Lies st = settled(t);
         if (is_block_float(st.base.dtype())) {  // which stays as it is
-            TtStorage full;
+            Lies full;
             full.dtype = st.dtype;
             full.base = bridge().cast(st.base, held_as(st.dtype));
             const auto type = element_type(t.scalar_type());
@@ -862,15 +977,14 @@ namespace knn::face {
             return in ? *in : Input(laid(t, full.base), v);
         }
         if (st.dtype == element_type(t.scalar_type())) {
-            return lying(t, st.base);
+            return lying(t, st.base, true);
         }
-        Input other = reinterpreted(st, element_type(t.scalar_type()));
-        return lying(t, other);
+        return lying(t, reinterpreted(st, element_type(t.scalar_type())), false);
     }
 
     Input image(const at::Tensor& t) {
         const Input in = input(t);
-        TtStorage& st = storage_of(t);
+        const Lies st = settled(t);
         if (
             t.is_contiguous() || !fills(t) || st.dtype != t.scalar_type() ||
             is_block_float(st.base.dtype())
@@ -881,13 +995,13 @@ namespace knn::face {
         if (in_pixel_rows(in) || own.view == View::whole(own.base.shape)) {
             return in;
         }
-        st.base = laid(t, st.base);
+        storage_of(t).relay(st.base, laid(t, st.base));
         return elements(t);
     }
 
     std::optional<Tensor> patches(const at::Tensor& w) {
         const Input in = input(w);
-        TtStorage& st = storage_of(w);
+        const Lies st = settled(w);
         if (by_patches(in)) {
             return in.base;
         }
@@ -906,19 +1020,19 @@ namespace knn::face {
         const View whole = View::whole(permuted(shape, order));
         const Input from = permuted(in, order);
         const Tensor laid = bridge().write(WriteOp::put, made, whole, from);
-        st.base = permuted(of_patches(laid, shape), order_of(view_of(w)));
-        st.shared.reset();
+        const Input next = permuted(of_patches(laid, shape), order_of(view_of(w)));
+        if (!storage_of(w).relay(st.base, next, false, true)) {
+            return patches(w);  // another thread has laid it anew
+        }
         return laid;
     }
 
     Input place_of(const at::Tensor& t) {
-        TtStorage& st = closed(t);
-        ensure_base(t);
-        if (st.shared.use_count() > 1) {
+        Lies st = settled(t);
+        if (st.shared) {
             const Dims order = order_of(st.base.view);
             st.base = seen(bridge().move(permuted(st.base, order)), order);
         }
-        st.shared.reset();
         if (is_block_float(st.base.dtype())) {
             st.base = bridge().cast(st.base, held_as(st.dtype));
         }
@@ -930,7 +1044,21 @@ namespace knn::face {
             st.base = reinterpreted(st, t.scalar_type());
             st.dtype = t.scalar_type();
         }
-        return lying(t, st.base);
+        const View v = view_of(t);
+        auto in = composed(st.base, v);
+        if (!in) {
+            st.plain = true;
+            st.base = laid(t, st.base);
+            in = Input(st.base.base, v);
+        }
+        TtStorage& to = storage_of(t);
+        std::shared_ptr<bool> with;
+        const std::lock_guard hold(to.latch);
+        std::swap(to.base, st.base);
+        std::swap(to.shared, with);
+        to.dtype = st.dtype;
+        to.plain = st.plain;
+        return *in;
     }
 
     void write_into(const at::Tensor& t, WriteOp op, const Input& value) {
@@ -940,8 +1068,14 @@ namespace knn::face {
     }
 
     void share(TtStorage& from, TtStorage& to) {
-        from.shared = from.shared ? from.shared : std::make_shared<bool>(true);
-        to.shared = from.shared;
+        std::shared_ptr<bool> with;
+        {
+            const std::lock_guard hold(from.latch);
+            from.shared = from.shared ? from.shared : std::make_shared<bool>(true);
+            with = from.shared;
+        }
+        const std::lock_guard hold(to.latch);
+        std::swap(to.shared, with);
     }
 
     void copy_whole(const at::Tensor& dst, const at::Tensor& src) {
@@ -949,15 +1083,19 @@ namespace knn::face {
             return;
         }
         // an open gradient in another order of its dims: the same terms, still open
-        if (TtStorage& st = storage_of(src); Bridge::is_open(st.base) && fills(src)) {
-            if (const auto lie = composed(st.base, view_of(src))) {
-                share(st, storage_of(dst));
-                settle(dst, *lie);
-                return;
+        if (Bridge::any_open()) {
+            const Input open = storage_of(src).lies().base;
+            if (Bridge::is_open(open) && fills(src)) {
+                if (const auto lie = composed(open, view_of(src))) {
+                    share(storage_of(src), storage_of(dst));
+                    settle(dst, *lie);
+                    return;
+                }
             }
         }
         Input from = elements(src);
-        if (is_dense(from) && from.base.storage == storage_of(src).base.base.storage) {
+        const Input now = storage_of(src).lies().base;
+        if (is_dense(from) && from.base.storage == now.base.storage) {
             share(storage_of(src), storage_of(dst));
         } else {
             // It lies in memory as the source does.
@@ -968,8 +1106,13 @@ namespace knn::face {
     }
 
     void copy_storage(const at::Tensor& dst, const at::Tensor& src) {
-        TtStorage &from = storage_of(src), &to = storage_of(dst);
-        share(from, to);
+        TtStorage& to = storage_of(dst);
+        share(storage_of(src), to);
+        const TtStorage from = [&] {
+            const TtStorage& all = storage_of(src);
+            const std::lock_guard hold(all.latch);
+            return all;
+        }();
         to.base = from.base;
         to.owner = from.owner;
         to.dtype = from.dtype;

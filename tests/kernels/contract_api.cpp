@@ -476,6 +476,17 @@ static double ended(const uint8_t* block, uint32_t at, double one, double two) {
     return held[at << pair];
 }
 
+// Tables of copies longer than so many bytes are folded where that makes them half.
+void nn_whole_table(uint32_t bytes) {
+    whole_table = bytes;
+}
+
+int nn_indexed(const uint8_t* block) {
+    nn::Product p;
+    std::memcpy(&p, block, sizeof(p));
+    return p.gather != nn::kNone && p.indexed;
+}
+
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.
 int nn_host_product(uint32_t cores, const uint8_t* block) {
     static uint8_t* const l1 = (

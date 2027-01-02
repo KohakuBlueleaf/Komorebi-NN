@@ -178,6 +178,11 @@ Scratch a planner asks for is a storage, freed with the call and used again only
 - A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a
   concat joins such parts. Its key has which do.
 - Products keep their plans themselves (`Products` in `kernels/plan/contract.hpp`).
+- Python runs a signal's handler between bytecodes only, so what goes on for long asks: a wait for the cards, and a
+  planner in its outer loops (`plan::Card::look`), once it has run for 50 ms and again after as long. Both call
+  `QueueSpec::waiting`, which on the main thread takes the GIL and raises what the handler did; nothing was given to a
+  card and nothing is kept of the plan. A planner asks while it holds the lock of the products and windows, so a thread
+  that waits for that lock lets go of the GIL meanwhile (`CardDevice::planning`, `QueueSpec::aside`).
 
 **Eager calls are kept whole.** A plan is only the last part of a call: before it an operator writes its formula, and
 the bridge finds the shapes, the order and the place of the result, all the same again for tensors that lie alike.
@@ -215,6 +220,43 @@ without it (`face/kept.hpp`):
 - A copy kept beside a weight, laid as a convolution takes it, is made anew after each step. How it is made is kept as
   well, by how the weight lies (`Device::made_of`).
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
+
+**Calls held.** A kept call of one command with one new result, a map, a product or a convolution, is held while the
+card has others to do, and given joined with those that go on from it (`face/line.hpp`): torch.compile's joining
+([graphs](graphs.md#maps-joined)) without a graph.
+
+- **A line** is up to eight held calls of one thread and one precision, in their order. Nothing overtakes it. It begins
+  with eight calls open on the card and goes on with two, so a card that waits is given each call at once.
+- **Who gives it.** A product that reads what it makes, and a map that reads what a cast to bf16 in it makes, for that is
+  to be rounded; the ninth call, another thread's or precision's; every other call of the device, before it takes the
+  planners' lock (`waiting::give`); whoever waits, reads, writes from the host or asks for memory or time; the close.
+- **Its result** is a storage without an address (`Queue::promise`), which gets one when its call is given. Asking for the
+  address sooner gives the line too, but is a fault: `kept_calls()` counts it as `asked late`, and a list that is given
+  such a storage raises.
+- **What is joined** is found once for a line: a tree has a node for each line so far, and at it the joint lists by which
+  results somebody else still refers to when it is given. Those are written, the others need no memory. Python drops the
+  argument of `gelu(fc1(x))` only after `gelu` has returned: so it falls at the call after it.
+- **What gains nothing** is soon not held: a cut between two calls that in sixteen lines no command spans ends the line
+  there, and a call that never begins a gain is given at once from then on.
+- **Memory.** An eighth of the card's stays free beside what is promised; a tensor that would take of it has the line
+  given first.
+- **An interrupt** while it is given leaves the rest, and what was given is given again: the results are new.
+
+`tests/queue/held_in_torch.py` holds random programs against the CPU, `held_ends.py` how a script may end.
+
+**Two threads that read one tensor.** A read may change what a tensor lies in: a constant or a file's bytes get their
+place, an open sum is closed, a convolution lays its weight by patches or an image by channels, a view that does not fit
+has the elements laid in their own order. So a storage has a latch (`face/tensor.hpp`), taken for a few words and never
+while anything is waited for:
+
+- who reads takes `lies()` once and works on that; who has laid the elements anew calls `relay()`, which does nothing where
+  another thread was first. Both did the work then, and both hold the right values;
+- a kept call's words hold the storages that they were made from, and the call is given those, not what the tensors lie
+  in by then; a compiled graph's list takes them where it compares how its inputs lie;
+- a call is not kept where another thread has laid any tensor anew since its first word: the next one like it is.
+
+A thread that writes a tensor while another reads it is the script's own race, as everywhere in torch.
+`tests/queue/first_steps.py` has two threads take the first step of a new model at once.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
@@ -369,9 +411,10 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
 | `python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
 | `python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
-| `python tests/queue/pools_in_torch.py --cards 2` | max pooling and its gradient against the CPU, a small network trained on both, and what one costs |
+| `python tests/queue/pools_in_torch.py --cards 2` | pools, resizings and their gradients against the CPU, a small network trained on both, and what one costs |
 | `python tests/queue/groups_in_torch.py --cards 2 --part 1/4` | convolutions of groups, average pools and their gradients on images split over the cards, one image by its channels, against the CPU |
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
+| `python tests/queue/lines_in_torch.py --cards 2` | look-ups, scans, searches, bags and turned operands along every dim and over long lines, against the CPU |
 | `python tests/queue/solves_in_torch.py --cards 2` | triangular systems: the residual and the gradients against float64, empty ones, what is refused, and what one costs |
 | `python tests/queue/block_floats_in_torch.py --cards 2` | bfp8 and bfp4: the conversion and the way back bit for bit, every form of product by such a weight against float64, every other use of one; `--large` a transformer's sizes, `--part costs` what the conversion costs |
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
@@ -380,14 +423,17 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/turns_in_torch.py --cards 2` | maps, moves and reductions on 1 to 60 cores in turns over the grid, between products, attention, norms and maps on all cores, with kept calls off and on: at each place the same bits, and the CPU's values |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
-| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/4` to `4/4` take under a minute each |
+| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, two pools, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` `--only rows --part 1/4` to `4/4` and `--only pools` take under a minute each |
 | `python tests/queue/chains_in_torch.py --cards 2` | random programs of a few operators on tensors with many sides of 1, complex ones too, each result used by the next, with kept calls off and on, against the CPU |
+| `python tests/queue/held_in_torch.py` | random programs of maps, products and convolutions with writes in place, views, gradients, threads, precisions and errors between them, with holding off and on, against the CPU; `--memory 256 --filled` with little memory, which holds NaN |
+| `python tests/queue/held_ends.py` | scripts that end, raise, fork, close or are interrupted with calls held |
 | `python tests/face/optimizer_steps.py --cards 2` | ten steps of every fused optimizer with something changed between two (a rate, a weight laid anew, tied weights, a group added, states that share memory, a skipped step and more, alone and mixed), with kept calls off and on, against the CPU |
 | `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
 | `python tests/queue/models_in_torch.py --cards 2` | a language model, a ViT, a net with a group norm and a ResNet-18: every parameter's gradient from two cards against one card's |
 | `python tests/queue/split_in_torch.py` | every kind of call with its input split along each dimension in turn, results and gradients against the CPU, a single row and a split that leaves a card nothing among them |
 | `python tests/queue/attention_in_torch.py --cards 2 --part 1/2`, `2/2` | attention under masks and dropout, its output and gradients, against the CPU |
 | `python tests/queue/randoms_in_torch.py --cards 2` | random numbers against their definition, into tensors split along each dimension too |
+| `python tests/face/integers_on_cards.py` | products of integer matrices of every type, bit for bit against the CPU, and the matrix unit's sums of digits that they rest on |
 | `python tests/face/operators_on_cards.py run DIR --cards 2` | torch's own samples of every operator and their gradients against the CPU (`expect` first; before a release) |
 | `python tests/face/dtypes_on_cards.py run FILE` | every kernel of an `out=` form with inputs, results and `dtype=` of each dtype against the CPU (`expect FILE` first), 20 s |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
@@ -406,7 +452,7 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
 | products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
 | products by a block float, whole and split | `block_floats_in_torch.py` |
-| average pooling, resizing | `split_in_torch.py` alone |
+| average pooling, resizing | `split_in_torch.py`, `pools_in_torch.py` |
 | attention | `attention_in_torch.py` |
 | max pooling | `pools_in_torch.py` |
 | scatters and index writes, the cross entropy | `scatters_in_torch.py` |

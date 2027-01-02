@@ -32,7 +32,8 @@ class Local(
 ):
     """`copy` any strided view, `blocks` and `uneven_blocks` pages made of others, `map`
     steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
-    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
+    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `search`
+    places in sorted lines, `scan` and
     `scan_tiles` running sums, `nonzero` places, `nms` which boxes stay, `solve`
     triangular systems, `recode` block floats, `pool` windows' largest."""
 
@@ -926,6 +927,116 @@ class Local(
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def sort_exchange(self):
+        """One nn::SortExchange, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/exchange_move.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            return nn::read_sort_exchange(
+                       movement,
+                       block,
+                       command.sequence,
+                       rank,
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       work,
+                       drained,
+                       freed
+                   ) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.mail,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../sort/exchange_compute.hpp"
+            nn::sort_exchange(compute, work, drained, done);
+            """,
+            takes=[self.work, self.drained, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/exchange_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_sort_exchange(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def search(self):
+        """One nn::Search, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../search/move.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_search(
+                       movement, block, rank, size, at, work, drained, freed
+                   ) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../search/compute.hpp"
+            nn::search(compute, work, drained, done);
+            """,
+            takes=[self.work, self.drained, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../search/move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_search(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 
