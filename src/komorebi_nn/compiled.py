@@ -934,7 +934,13 @@ def _own_kernels():
     for name in names - {"native_batch_norm"}:  # it writes its running means unsaid
         packet = getattr(torch.ops.aten, name, None)
         forms = [getattr(packet, form) for form in packet.overloads()] if packet else ()
-        found += [f for f in forms if TAKEN_APART & f.py_kernels.keys()]
+        # a "vec" form takes its sizes as int[]: left whole, it cannot be traced with
+        # sizes that are symbols, and taken apart it leads to the default form
+        found += [
+            f
+            for f in forms
+            if TAKEN_APART & f.py_kernels.keys() and not str(f).endswith(".vec")
+        ]
     return found
 
 

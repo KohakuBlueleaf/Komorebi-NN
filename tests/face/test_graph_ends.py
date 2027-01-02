@@ -399,3 +399,16 @@ def test_a_turn_lies_as_the_maps_that_read_it(graph_of, name):
     nodes = graph_of(call, x, on(1, 1, 40, 64, seed=1), on(1, 1, 40, 64, seed=2))
     (turn,) = [n for n in nodes if n.target is FORMULA]
     assert turn.meta.get("heads_first", False) == first
+
+
+# ---- sizes that are read from a tensor ----
+
+
+@pytest.mark.parametrize("mode", ["nearest", "bilinear", "bicubic"])
+def test_a_resize_to_a_size_that_is_read(graph_of, mode):
+    def call(x, size):
+        to = (max(int(size[0]), 1), int(size[1]))
+        return F.interpolate(x, size=to, mode=mode)
+
+    x = on(1, 2, 28, 28, dtype=WIDE)
+    graph_of(call, x, torch.tensor([40, 50]).to("tt"))
