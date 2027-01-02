@@ -312,6 +312,9 @@ LEAST |= {"fused": 800, "cast": 300}
 
 def main():
     wrong = 0
+    # A kept call gives the bits of the one it keeps; one that is held may join others,
+    # which rounds once less: tests/queue/held_in_torch.py looks at those.
+    komorebi_nn.hold_calls(False)
     for case in (
         training,
         learned,
