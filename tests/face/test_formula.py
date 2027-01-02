@@ -125,6 +125,35 @@ def test_gradient_of_the_gradient(close):
         torch.autograd.grad(gate(h, g).sum(), h, create_graph=True)
 
 
+def test_only_what_the_gradients_read_is_kept(close):
+    add = knn.kernel(
+        km.tile_function(lambda x, y, g: x + y * g),
+        grad=km.tile_function(lambda d, x, y, g: (d, d * g, d * y)),
+    )
+    for learned in ("xy", "xyg", "g"):
+        for dtype in (BF16, FP32):
+            x, y, g, d = torch.randn(4, 1024, 1024).to(dtype)
+            torchs = [
+                t.clone().requires_grad_(n in learned) for n, t in zip("xyg", (x, y, g))
+            ]
+            mine = [
+                t.to("tt").requires_grad_(n in learned)
+                for n, t in zip("xyg", (x, y, g))
+            ]
+            before = torch.tt.memory_allocated()
+            z = add(*(t.to("tt") if not t.requires_grad else t * 1 for t in mine))
+            torch.tt.synchronize()
+            kept = (torch.tt.memory_allocated() - before) / x.nbytes  # the result too
+            # a product's result that no gradient reads is gone: y's where g is learned
+            assert kept < {"xy": 1.1, "xyg": 3.1, "g": 1.1}[learned], (learned, kept)
+            z.backward(d.to("tt"))
+            (torchs[0] + torchs[1] * torchs[2]).backward(d)
+            for a, b in zip(mine, torchs, strict=True):
+                assert (a.grad is None) == (b.grad is None)
+                if a.grad is not None:
+                    close(a.grad, b.grad, 2e-2, 2e-2)
+
+
 def test_a_number_s_gradient_is_left_out(close):
     h = torch.randn(8, 8)
     mine, torchs = h.to("tt").requires_grad_(), h.clone().requires_grad_()
