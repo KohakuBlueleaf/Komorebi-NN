@@ -132,9 +132,8 @@ results and about 90 operations; a longer one is two formulas.
 
 ### Its gradient
 
-Without more, a call that needs a gradient is an error. `grad=` gives it, as a formula too. It takes **the gradient of
-each result first, then the inputs** as they were given, and returns a gradient for each input, in their order. For an
-input that is always a number it may leave the gradient out:
+Write it as any gradient of your own in torch: a kernel for the forward, one for the backward, and a
+`torch.autograd.Function` around them.
 
 ```python
 @km.tile_function
@@ -143,16 +142,43 @@ def gated_slope(d, h, g):  # d: the gradient of y
     return d * g * s * (1 + h * (1 - s)), d * km.silu(h)  # of h, of g
 
 
+forward, backward = komorebi_nn.kernel(gated), komorebi_nn.kernel(gated_slope)
+
+
+class Gated(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, h, g):
+        ctx.save_for_backward(h, g)
+        return forward(h, g)
+
+    @staticmethod
+    def backward(ctx, d):
+        return backward(d, *ctx.saved_tensors)
+
+
+Gated.apply(h, g).sum().backward()
+```
+
+`torch.compile` takes it into its graph, and `torch.utils.checkpoint` works with it. What is kept, which gradients are
+computed (`ctx.needs_input_grad`) and the sum over what was broadcast are yours to say, as in any `Function`.
+
+`grad=` is the shorter way and does those three for you. It takes **the gradient of each result first, then the inputs**
+as they were given, and returns a gradient for each input, in their order. For an input that is always a number it may
+leave the gradient out:
+
+```python
 gate = komorebi_nn.kernel(gated, grad=gated_slope)
 gate(h, g).sum().backward()
 ```
 
-What the backward does not need (`g` is a constant) is not computed, and of the inputs only those are kept that the
+With neither, a call that needs a gradient is an error.
+
+What the backward does not need (`g` is a constant) is then not computed, and of the inputs only those are kept that the
 gradients read: for `x + y * g` with a constant `g`, neither `x` nor `y`. A gradient that is the incoming one, as that of
-`x` there, is that tensor and no copy. Where an input was broadcast, its gradient is
-summed to its shape for you. A gradient that is more than a formula is an ordinary Python function with the same
-arguments, `grad=lambda d, h, g: (...)`, over torch's operators and other kernels; it may return `None` for an input. For a
-gradient of the gradient, `grad=` is itself a kernel with a `grad=`.
+`x` there, is that tensor and no copy. Where an input was broadcast, its gradient is summed to its shape. A gradient that
+is more than a formula is an ordinary Python function with the same arguments, `grad=lambda d, h, g: (...)`, over torch's
+operators and other kernels; it may return `None` for an input. For a gradient of the gradient, `grad=` is itself a
+kernel with a `grad=`.
 
 To check a gradient, compare it with torch's on the CPU, in `float64`:
 

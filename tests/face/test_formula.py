@@ -111,6 +111,39 @@ def test_inputs_read_again(close):
     close(knn.kernel(long)(*(t.to("tt") for t in (a, b, c, d, e))), want)
 
 
+class Gated(torch.autograd.Function):
+    """Two kernels, each without a gradient of its own, as torch's users write one."""
+
+    @staticmethod
+    def forward(ctx, h, g):
+        ctx.save_for_backward(h, g)
+        return knn.kernel(gated)(h, g)
+
+    @staticmethod
+    def backward(ctx, d):
+        return knn.kernel(gated_slope)(d, *ctx.saved_tensors)
+
+
+@pytest.mark.parametrize("way", ["eager", "compiled", "checkpoint"])
+def test_in_a_function_of_torch(close, way):
+    def call(h, g):
+        return Gated.apply(h, g)
+
+    def again(h, g):
+        return torch.utils.checkpoint.checkpoint(call, h, g, use_reentrant=False)
+
+    ways = {"eager": call, "compiled": torch.compile(call), "checkpoint": again}
+    seen = []
+    for each, device in ((ways[way], "tt"), (right, "cpu")):
+        torch.manual_seed(5)
+        h, g = (torch.randn(70, 90).to(device).requires_grad_() for _ in range(2))
+        y = each(h, g)
+        y.square().sum().backward()
+        seen.append([y.detach().cpu(), h.grad.cpu(), g.grad.cpu()])
+    for ours, want in zip(*seen, strict=True):
+        assert torch.allclose(ours, want, rtol=1e-4, atol=1e-5)
+
+
 def test_gradient_of_the_gradient(close):
     slope = knn.kernel(
         gated_slope, grad=lambda dh, dg, d, h, g: (dh * g, dh, dg)
