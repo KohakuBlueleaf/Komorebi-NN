@@ -283,7 +283,9 @@ A unit is a piece of a line of the target's pages, and a core makes whole units.
   0.5 us a page of bf16, 0.9 of float32, where lists of copies took 0.8 and 1.1.
 
 A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
-tells it. The tables are bf16 or float32; an integer table goes by the walk. Where the lookup can
+tells it. The tables have elements of 2 or 4 bytes; large ones of a byte are looked up as bf16, which holds a byte
+exactly (`taken`, `native/face/index.cpp`). By the walk int64 along dim 0 of 1,440 x 1,440 took 20.4 ms, and takes
+0.45. Where the lookup can
 read rows out of rows, it always does.
 
 A call need not be in the form the kernel takes (`GatherPlan`). An index with stride 0 over a dim
@@ -474,6 +476,9 @@ behind with fewer under way (16,384 x 1,280 gelu 241 us with 16, 400 with 4).
 A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
 multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`),
 also for what is made of them (`stored_as`).
+
+An operand one page of which comes out of more source pages than a core holds (a dense integer matrix turned, beside
+one that is not) is laid in order first, by blocks (`turned_as`): 6.2 ms before, 0.34 now.
 
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
@@ -1887,6 +1892,10 @@ Microseconds a call in a row by the dim, fp32, before the target stayed in place
 `tests/queue/scatters_in_torch.py` compares torch's gathers, scatters, index writes and the
 gradient of the cross entropy with the CPU's, and prints what they cost.
 
+Bags of many indices (`embedding_bag`, sum and mean, bf16, at most 8 places of bags x rows an index) are no scatter of
+rows: the scatter makes how often each bag holds each row, and a product with the table ends it, as does its
+transpose the gradient (`bag_counts`).
+
 ## A sort
 
 `plan_sort` (`plan/sort.hpp`) sorts along one dimension; a topk is a sort that keeps the
@@ -1943,6 +1952,10 @@ What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over de
 | cumsum, bf16 | 35 / 410 | 72 / 1,936 | 85 / 411 | 260 / 1,938 |
 | cumsum, fp32 | 29 / 30,476 | 62 / 144,454 | 69 / 30,934 | 214 / 146,854 |
 
+A search of 65,536 elements and more in one sorted line (`searchsorted`, `bucketize`, `isin`) sorts both together,
+counts the line's own by a running sum and puts the counts back (`search_together`, `native/face/index.cpp`): 2^21 in
+2^21 take 16 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
+
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
 
@@ -1983,6 +1996,11 @@ One P150A, microseconds of a call in a row, bf16 and fp32:
 | 4,096 x 1,280 | 51.9 | 106.6 | 59.4 | 114.4 | |
 | 16,384 x 1,280 | 225.6 | 427.5 | 216.7 | 439.1 | 2,978, 2,746 |
 | 16,384 x 320 | 154.9 | 143.0 | 56.3 | 109.9 | 852, 725 |
+
+Along a dim before the last whose lines do not lie so (dense rows, or a dim before the last two), everything behind
+the dim is taken as one row of a matrix in tiles first (`scan_by_columns`): a sum goes down it as above, an extreme's
+turn to rows goes by blocks. 205 x 8 x 1,280 along dim 0, bf16: a sum 6.7 ms before, 0.11 now; `cummax` 13.1, 1.8.
+Lines of fewer than 8 elements do not pay for it: 2 x 1,024 x 1,024 along dim 0 still takes 0.9 ms.
 
 `tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.

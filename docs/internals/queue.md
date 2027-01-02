@@ -377,6 +377,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/pools_in_torch.py --cards 2` | pools, resizings and their gradients against the CPU, a small network trained on both, and what one costs |
 | `python tests/queue/groups_in_torch.py --cards 2 --part 1/4` | convolutions of groups, average pools and their gradients on images split over the cards, one image by its channels, against the CPU |
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
+| `python tests/queue/lines_in_torch.py --cards 2` | look-ups, scans, searches, bags and turned operands along every dim and over long lines, against the CPU |
 | `python tests/queue/solves_in_torch.py --cards 2` | triangular systems: the residual and the gradients against float64, empty ones, what is refused, and what one costs |
 | `python tests/queue/block_floats_in_torch.py --cards 2` | bfp8 and bfp4: the conversion and the way back bit for bit, every form of product by such a weight against float64, every other use of one; `--large` a transformer's sizes, `--part costs` what the conversion costs |
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
