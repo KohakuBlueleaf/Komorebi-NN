@@ -102,6 +102,17 @@ def test_what_a_norm_with_a_weight_leaves(graph_of, name):
     assert sum(n.target in ends for n in nodes) == 1
 
 
+def written(x, w):
+    wide = x.to(torch.float32)
+    scaled = wide * torch.rsqrt(wide.pow(2).mean(-1, keepdim=True) + 1e-6)
+    return w * scaled.to(x.dtype)
+
+
+def test_a_written_out_norm_of_another_ones_result(graph_of):
+    nodes = graph_of(lambda x, w: written(written(x, w), w), on(2, 40, 64), on(64))
+    assert not any(n.target in (torch.rsqrt, "rsqrt") for n in nodes)
+
+
 # ---- products ----
 
 

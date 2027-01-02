@@ -160,8 +160,10 @@ def rms_norms(module):
     graph = module.graph
     place = {node: i for i, node in enumerate(graph.nodes)}
     found = [f for f in (_formula(node, place) for node in place) if f is not None]
+    made_of = {}  # a norm's last call -> what stands for it: another norm may read it
     for x, weight, eps, casts, calls in found:
         end = calls[-1]
+        x, weight = made_of.get(x, x), made_of.get(weight, weight)
         with graph.inserting_before(min((*casts, *calls), key=place.__getitem__)):
             # there, for x may be written after it
             shape = (_tensor(x).shape[-1],)
@@ -172,6 +174,7 @@ def rms_norms(module):
                 y = graph.call_method("to", (y, _tensor(end).dtype))
         y.meta = dict(end.meta)
         end.replace_all_uses_with(y)
+        made_of[end] = y
         for call in (*reversed(calls), *reversed(casts)):
             if not call.users:
                 graph.erase_node(call)
