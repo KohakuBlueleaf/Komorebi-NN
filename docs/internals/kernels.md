@@ -1907,11 +1907,47 @@ is the largest. A key travels with its element's place.
 A core sorts a run of a line, at most 24576 elements, on its pack CPU, digit by digit of 8
 bits from the lowest: four passes for 32 bits, two for a bf16, one for a u8. Up to 24 elements
 a pass are quicker sorted by their ranks: vectors count how many keys go before each. Short lines go
-several to a core. While a line has several runs, a command merges them two and two: each
+several to a core. A line of several runs goes by an exchange (below). A topk that keeps less than a quarter of
+such a line, and a line that the cores cannot hold at once, have their runs merged, two and two a command: each
 core makes a range of output pages, finds where the range begins in both runs by a search
 through their banks, and then for each page a search in L1 says how many keys come from
 which. Every run and every merge is cut at the elements asked for. Equal keys keep their
 order throughout: digits are placed in order, and a merge takes the first run's first.
+
+### A long line by one exchange
+
+`sort_exchange` (`sort/exchange.h`) reads a line from DRAM once and writes it once. Its cores are a team, and each of a
+core's three compute CPUs has a run and a range of its own:
+
+1. Every CPU sorts its run in L1. A core merges samples of its three runs.
+2. Every core takes all samples, and each CPU picks the first element of its range among them: a splitter, sent to all.
+3. Every CPU halves its run for where each range begins.
+4. Every core takes its ranges of all runs out of the other cores' L1, in the runs' order, and each CPU sorts one by the
+   bits in which its keys still differ. Mover B writes them, to pages that begin and end anywhere.
+
+Elements are compared by (key, run, place in the run), so equal keys are divided like any others and keep their order. A
+splitter misses its rank by less than one step between samples in every run, so a core's share is at most
+n / cores x (1 + cores / samples): the planner takes from 32 to 128 samples a run, the fewest with which that fits L1
+(`most_taken`). On 120 cores a line of 2.8 M elements fits; a longer one is cut into such units, which are then merged.
+Runs are sampled at different parts of a step, since runs that are all alike would else give the same few values.
+
+No core waits for one that waits for it. There are four phases (runs sorted, splitters here, runs cut, ranges taken), and a
+core waits only for what all others did in the phase before; nothing they do there needs a later one. What a core reads
+stays as it is until every core has said that it took its ranges. The words that say so hold the command's number and the
+unit's, so none is cleared and one of a later command is not taken for this one's.
+
+How many cores a line gets is reckoned (`teams_of`): about 17 cycles an element and digit, 28 an element, and 3,200 for each
+core of the team. 32 K elements are quickest on some 30 cores. Several long lines share the cores.
+
+What the time goes to was not what it seemed. A load from L1 takes a CPU 6 cycles a word when four go together and 13 alone,
+a store to a random place 8 to 10, and a count in a table in L1 16, but 4 on the stack, which is the CPU's own memory. The
+tables lie there, and a digit is counted while the one before it is dealt.
+
+| One P150A, us of a sort in a row, random values, by merges / by one exchange | 32 K | 256 K | 2 M | 16 M |
+|---|---:|---:|---:|---:|
+| bf16 | 309 / 160 | 1,015 / 410 | 5,154 / 1,401 | 48,684 / 20,695 |
+| fp32 | 389 / 197 | 1,252 / 492 | 6,559 / 1,836 | 62,444 / 26,615 |
+| int32 | 388 / 186 | 1,252 / 491 | 6,577 / 1,698 | 62,386 / 25,434 |
 
 A topk leaves most elements out before it sorts. Of a run of 256 elements or more, and about five times
 those asked for, the pack CPU takes the best of each of 64 groups (more for more than 51 elements), the elements
@@ -1953,12 +1989,48 @@ What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over de
 | cumsum, bf16 | 35 / 410 | 72 / 1,936 | 85 / 411 | 260 / 1,938 |
 | cumsum, fp32 | 29 / 30,476 | 62 / 144,454 | 69 / 30,934 | 214 / 146,854 |
 
-A search of 65,536 elements and more in one sorted line (`searchsorted`, `bucketize`, `isin`) sorts both together,
-counts the line's own by a running sum and puts the counts back (`search_together`, `native/face/index.cpp`): 2^21 in
-2^21 take 16 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
-
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
+
+## A search
+
+`plan_search` (`plan/search.hpp`, `search/`) tells for each element how many of a sorted line lie before it
+(`searchsorted`, `bucketize`), or whether it is there (`isin`). Of a matrix each line has its own elements. Lines and
+elements become the 32-bit keys of a sort; a NaN that is sought lies behind all, as in torch, and NaNs in a line are its
+largest. An element stays with the core that read it, so no values make one core slower than another.
+
+Where the line's keys lie is chosen by what each way is reckoned to take:
+
+| the line | what a core does |
+|---|---|
+| held whole, at most 131,072 keys | reads it, makes the keys itself or reads them from a first command that made them once for all, and halves over them in L1. Short lines are held many at once and their elements share batches |
+| longer | a first command writes its keys and every 16th of them (or 32nd, to 1,024th) as samples. A core holds the samples; halving over them names a block, which is read from DRAM and halved too |
+| long, and few elements | halves over the line where it lies, one read an element and step |
+
+All three compute CPUs halve, each over its part of a batch of at most 1,024 elements. Unpack and math take four elements
+side by side, so that four loads are under way together, and keep 256 keys of a long line on their stacks, which are their
+own memory. Pack loads from as many places as a vector has lanes, and has nearly half of the elements. Both movers read
+blocks, each for half a batch, while compute halves for the next batch: three are under way.
+
+No core writes to another or waits for one, so there is no ring between cores. Within a core mover A gives compute its jobs
+in one order and compute does them in it; mover A waits only for what a job given before makes, and before it puts other
+keys in a slot it gives the jobs that end every batch begun. Before it leaves it takes every word mover B sends: one left
+in the ring would be the next command's. Samples lie in L1 as they will in DRAM, modulo 16: with a wide step a page has
+fewer than four.
+
+| One P150A, us of a call in a row, 2^21 fp32 in a line of | 128 | 4,096 | 65,536 | 2^19 | 2^21 | 2^24 |
+|---|---:|---:|---:|---:|---:|---:|
+| searchsorted, before / now | 4,130 / 519 | 4,134 / 546 | 4,237 / 776 | 5,088 / 2,450 | 8,496 / 2,806 | 43,104 / 3,772 |
+| bucketize, before / now | 4,103 / 519 | 4,104 / 545 | 4,184 / 776 | 5,052 / 2,434 | 8,448 / 2,799 | 43,081 / 3,789 |
+| isin, before / now | 5,963 / 648 | 9,297 / 721 | 10,092 / 1,066 | 11,593 / 3,012 | 16,156 / 4,487 | 63,140 / 17,814 |
+
+Before is one sort of both together and a running sum. `isin` sorts its tests first, which is most of it in the long lines;
+where tests x elements are at most 2^20 each test is held against every element instead. Beyond 131,072 keys most of the
+time goes with the blocks, a read of DRAM for each element.
+
+Others, before / now: 1,024 in 1024, 1,046 / 15; 1,024 in 65536, 1,242 / 24; 1,024 in 2097152, 1,260 / 95; 1024 lines of 2048, 8,552 / 960; 8 lines of 262144, 102,608 / 2,630; 65536 lines of 32, 3,700 / 670.
+
+`tests/queue/searches_in_torch.py` compares searches with the CPU's, beside every limit above, and prints what they cost.
 
 ## A running sum
 

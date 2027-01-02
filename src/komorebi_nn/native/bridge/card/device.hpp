@@ -207,6 +207,9 @@ namespace knn {
         ) override;
         void scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) override;
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
+        void search(
+            const Operand&, const Operand&, bool, bool, const Tensor&
+        ) override;
         Tensor nonzero(const Operand&) override;
         void nms(const Operand&, double, const Tensor&) override;
         void solve(const Operand&, const Operand&, bool, bool, const Tensor&) override;

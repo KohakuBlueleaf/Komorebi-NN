@@ -1031,51 +1031,20 @@ namespace knn::face {
 
         // ---- searching ----
 
-        // The same for many elements of one sorted line: sorted together, each
-        // element's count is how many of the line's own go before it.
-        T search_together(const T& sorted, const T& flat, bool right) {
-            const int64_t n = sorted.numel(), m = flat.numel();
-            const int64_t first = right ? 0 : m;  // where the line's begin
-            const T all = right ? at::cat({sorted, flat}) : at::cat({flat, sorted});
-            const T order = (
-                std::get<1>(at::sort(all, std::optional<bool>(true), 0, false))
-            );
-            const T own = right ? order < n : order >= first;
-            const T count = at::cumsum(own, 0);
-            T found = at::empty_like(count);
-            found.index_copy_(0, order, count);
-            return found.narrow(0, right ? n : 0, m).to(at::kInt);
-        }
-
-        // How many of the sorted values are below (right: not above) each element, by
-        // halving: one read a step.
+        // How many of the sorted values are below (right: not above) each element; of a
+        // matrix each line has its own. A NaN is above all.
         T search(const T& sorted, const T& self, bool out_int32, bool right) {
-            const int64_t n = sorted.size(-1);
-            const bool shared = sorted.dim() == 1;
             const auto type = out_int32 ? at::kInt : at::kLong;
-            const T wide = shared ? self.reshape({-1}) : self;
-            if (
-                shared && n >= 64 && wide.numel() >= 65536 &&
-                sorted.scalar_type() == self.scalar_type() && !self.is_complex()
-            ) {
-                return search_together(sorted, wide, right).reshape(self.sizes()).to(type);
+            if (self.numel() == 0 || sorted.numel() == 0) {
+                return at::zeros(self.sizes(), self.options().dtype(type));
             }
-            T low = at::zeros(wide.sizes(), self.options().dtype(at::kInt));
-            if (self.numel() && n) {
-                int64_t step = 1;
-                while (step < n) {
-                    step *= 2;
-                }
-                for (; step; step /= 2) {
-                    const T at = (low + (step - 1)).clamp_max(n - 1);
-                    const T v = sorted.gather(-1, at);
-                    const T pass = (
-                        (right ? v <= wide : v < wide).logical_and(low + step <= n)
-                    );
-                    low = at::where(pass, low + step, low);
-                }
-            }
-            return low.reshape(self.sizes()).to(type);
+            const auto common = at::result_type(sorted, self);
+            return make(
+                bridge().search(
+                    input(sorted.to(common)), input(self.to(common)), right, false
+                ),
+                type
+            );
         }
 
         T searchsorted(
@@ -1306,7 +1275,7 @@ namespace knn::face {
             constexpr int64_t kFew = 128;  // tests: each held against every element
             if (
                 tests.numel() <= kFew &&
-                elements.numel() <= (int64_t(1) << 28) / tests.numel()
+                elements.numel() <= (int64_t(1) << 20) / tests.numel()
             ) {
                 const T one = tests.reshape({-1, 1}).to(common);
                 const T hit = (one == elements.reshape({1, -1}).to(common)).any(0);
@@ -1314,9 +1283,10 @@ namespace knn::face {
                 return out.copy_(invert ? found.logical_not() : found);
             }
             const T sorted = std::get<0>(at::sort(tests.reshape({-1}).to(common)));
-            const T e = elements.to(common);
-            const T at = search(sorted, e, true, false).clamp_max(sorted.numel() - 1);
-            const T hit = at::take(sorted, at) == e;
+            const T hit = make(
+                bridge().search(input(sorted), input(elements.to(common)), false, true),
+                at::kBool
+            );
             return out.copy_(invert ? hit.logical_not() : hit);
         }
 

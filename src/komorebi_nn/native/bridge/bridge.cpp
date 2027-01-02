@@ -4153,6 +4153,49 @@ namespace knn {
         return {out, indices};
     }
 
+    Tensor Bridge::search(
+        const Input& sorted, const Input& in, bool right, bool hits
+    ) {
+        ++counters_.calls;
+        usable(sorted);
+        usable(in);
+        const Dims &shape = in.shape(), &lines = sorted.shape();
+        const bool shared = lines.size() == 1;
+        require(
+            sorted.dtype() == in.dtype() && lines.count() != 0 &&
+                (shared || lines.size() == shape.size()),
+            "search: operands that it does not take"
+        );
+        std::vector<Way> ways;  // every element is independent
+        for (int i = 0; i < shape.size(); ++i) {
+            if (shape[i] >= cards_) {
+                const Placement at = Placement::split(i);
+                const bool whole = shared || i + 1 == shape.size();
+                ways.push_back({{whole ? kSame : at, at}, at, share(shape[i])});
+            }
+        }
+        ways.push_back({{kSame, kSame}, kSame});
+        const DType type = hits ? DType::u8 : DType::i32;
+        const auto made = static_cast<double>(bytes_of(type, shape.count()));
+        const double bytes = made + bytes_of(in.dtype(), shape.count());
+        constexpr double kAnElement = 64;  // of the vector unit's work
+        const Input inputs[] = {sorted, in};
+        const Way way = (
+            choose(ways, inputs, seconds(bytes, kAnElement * shape.count()), made)
+        );
+        const Tensor out = fresh(type, shape, way.out);
+        if (out.count()) {
+            device_->search(
+                operand(sorted, way.inputs[0], Call::search, 0),
+                operand(in, way.inputs[1], Call::search, 1),
+                right,
+                hits,
+                out
+            );
+        }
+        return out;
+    }
+
     Tensor Bridge::nonzero(const Input& in) {
         ++counters_.calls;
         usable(in);

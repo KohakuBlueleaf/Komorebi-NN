@@ -92,6 +92,7 @@ namespace knn {
         scan,
         sort,
         nonzero,
+        search,
         nms,
         solve,
         count_
@@ -652,6 +653,16 @@ namespace knn {
         ) = 0;
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
+        // For each element how many of its sorted line are less (right: nor equal), i32;
+        // or whether one equals it, u8. `sorted`: one line for all, or a line for each of
+        // the elements'.
+        virtual void search(
+            const Operand& sorted,
+            const Operand& in,
+            bool right,
+            bool hits,
+            const Tensor& out
+        ) = 0;
         virtual Tensor nonzero(const Operand& in) = 0;
         // `boxes` [4, n] fp32, on every card: all x1, all y1, x2, y2, in order. `flags`
         // [n] i32: 1 where no earlier box that stays overlaps it more than `threshold`.
