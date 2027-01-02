@@ -1991,7 +1991,7 @@ What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over de
 
 A search of 65,536 elements and more in one sorted line (`searchsorted`, `bucketize`, `isin`) sorts both together,
 counts the line's own by a running sum and puts the counts back (`search_together`, `native/face/index.cpp`): 2^21 in
-2^21 take 16 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
+2^21 take 9 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
