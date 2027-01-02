@@ -799,6 +799,12 @@ the least time. Tensors below 4 MiB are not split: half of so short a call saves
 cost. `shard`, `replicate`, `colwise` and `rowwise` place a tensor by hand, and `placement(x)` says where one is, in
 the words of the figure.
 
+**A model that fits on neither card is split over the two.** `model.to("tt")` finds that out before it moves anything,
+splits as few weights as it must and says which. A model that fits stays as it is, whole on each card. With weights 1.8
+times what a card has room for, a language model of 12 layers took 69 ms a step, 51 whole on both cards and 75 on one.
+What then crosses between the cards, layer by layer, a profile tells:
+[a model larger than a card](docs/running.md#a-model-larger-than-a-card).
+
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their
 sum. The device notes that the tensor is a sum still to be made, and makes it when somebody reads the number, for all
 such tensors in one go. In this training that is the clip:
