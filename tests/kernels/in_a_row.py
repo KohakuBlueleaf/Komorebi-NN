@@ -2,7 +2,8 @@
 calls that write what they read on a card, each straight after others: every result must
 be, bit for bit, the one the call gives on an idle card, and that one near the CPU's.
 The plans' host checks miss such faults. Through the card queue; one again: --seed SEED
---cases 1."""
+--cases 1. No call is held, for one that joins another rounds once less; with --held
+calls are, and a result may be as far from the idle card's as that from the CPU's."""
 
 import argparse
 import collections
@@ -410,6 +411,12 @@ class Call:
         return self.call(BEFORE[self.before](self.there[which]), *self.held)
 
 
+def apart(y, want):
+    """How far `y` is from `want`, of the largest value there."""
+    y, want = y.float(), want.float()
+    return (y - want).abs().max() / want.abs().max().clamp(min=1e-3)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seed", type=int, default=0)
@@ -417,7 +424,10 @@ def main():
     p.add_argument("--rounds", type=int, default=10, help="runs of a call on an input")
     p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=KINDS)
     p.add_argument("--seconds", type=float, default=90)
+    p.add_argument("--held", action="store_true", help="calls join where they can")
     args = p.parse_args()
+    komorebi_nn.hold_calls(args.held)
+    farthest = dict.fromkeys(DTYPES, 0.0)
     began, runs, wrong = time.time(), collections.Counter(), collections.Counter()
     for seed in range(args.seed, args.seed + args.cases):
         draw = Draw(seed)
@@ -445,8 +455,13 @@ def main():
         # Compared where they are: a read of each would leave the card idle.
         for n, call in enumerate(calls):
             runs[kinds[n]] += 2 * args.rounds
-            differ = [y != held[n][which] for m, which, y in made if m == n]
-            away = torch.stack([d.flatten().any() for d in differ]).cpu()
+            mine = [(y, held[n][which]) for m, which, y in made if m == n]
+            if args.held:
+                far = torch.stack([apart(y, want) for y, want in mine]).cpu()
+                farthest[call.dtype] = max(farthest[call.dtype], float(far.max()))
+                away = ~(far < DTYPES[call.dtype])
+            else:
+                away = torch.stack([(y != want).any() for y, want in mine]).cpu()
             if away.any():
                 wrong[kinds[n]] += int(away.sum())
                 print(
@@ -457,6 +472,8 @@ def main():
         if time.time() - began > args.seconds:
             break
     print(f"{seed + 1 - args.seed} cases, runs {dict(runs)}, wrong {dict(wrong)}")
+    if args.held:
+        print(", ".join(f"{d}: at most {x:.1e} away" for d, x in farthest.items()))
     raise SystemExit(bool(wrong))
 
 
