@@ -245,8 +245,26 @@ namespace knn::face {
         T& logspace_out(
             const at::Scalar& a, const at::Scalar& b, int64_t steps, double base, T& out
         ) {
-            // On the host: float32 powers of large exponents lose digits.
             fit_count(out, steps);
+            // A power is the product of two that the host makes in float64: of its
+            // block of 1,024, and of its place there.
+            constexpr int64_t kBlock = 1024;
+            const double low = a.toDouble(), high = b.toDouble(), bits = std::log2(base);
+            if (
+                out.is_floating_point() && steps > 4 * kBlock && base > 0 &&
+                std::max(std::abs(low), std::abs(high)) * std::abs(bits) < 60
+            ) {
+                const double by = (high - low) / static_cast<double>(steps - 1);
+                const int64_t blocks = (steps + kBlock - 1) / kBlock;
+                const auto powers = [&](double from, double step, int64_t count) {
+                    const T at = at::arange(count, at::kDouble) * step + from;
+                    return at::pow(at::Scalar(base), at).to(at::kFloat).to(out.device());
+                };
+                const T block = powers(low, by * kBlock, blocks).unsqueeze(1);
+                const T all = (block * powers(0, by, kBlock)).reshape({-1});
+                return out.copy_(all.narrow(0, 0, steps).view(out.sizes()));
+            }
+            // On the host: float32 powers of large exponents lose digits.
             const auto type = out.is_floating_point() ? at::kDouble : out.scalar_type();
             return out.copy_(at::logspace(a, b, steps, base, type).view(out.sizes()));
         }
@@ -290,6 +308,20 @@ namespace knn::face {
             );
             const int64_t count = lower ? below : rows * columns - below;
             check_room(2 * count, dtype.value_or(at::kLong));
+            if (count > 65536 && rows * columns < int64_t(1) << 30) {
+                // the places of a mask that is not 0, which come in this order
+                const auto on = at::TensorOptions().device(
+                    device.value_or(at::Device(at::kPrivateUse1, 0))
+                );
+                const T down = at::arange(rows, on.dtype(at::kInt)).unsqueeze(1);
+                const T along = at::arange(columns, on.dtype(at::kInt));
+                const T mask = (
+                    lower ? along <= down + offset : along >= down + offset
+                );
+                return (
+                    at::nonzero(mask).t().contiguous().to(dtype.value_or(at::kLong))
+                );
+            }
             const T host = (
                 lower
                     ? at::tril_indices(rows, columns, offset, at::kLong)
