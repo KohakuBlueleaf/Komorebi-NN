@@ -1,5 +1,6 @@
 """The package's own calls: packed attention, block floats, decoding, statistics."""
 
+import copy
 import importlib
 import itertools
 import sys
@@ -129,13 +130,26 @@ def test_a_weight_an_embedding_shares_stays():
     assert knn.storage_format(model.table.weight) == "bfp8"
 
 
-def test_a_block_float_is_not_split_along_its_rows():
-    layer = nn.Linear(64, 64).to("tt")
+def test_a_block_float_is_split_along_its_rows_by_whole_tiles():
+    layer = nn.Linear(48, 64).to("tt")
     knn.block_float_(layer.weight.detach())
-    with pytest.raises(RuntimeError, match="not split along its last dim"):
+    with pytest.raises(RuntimeError, match="16 neighbours share an exponent"):
         knn.place(layer, weight=1)
     knn.place(layer, weight=0)
     assert knn.storage_format(layer.weight) == "bfp8"
+
+
+def test_a_block_float_split_along_its_rows(cards, close):
+    layer, x = nn.Linear(128, 64), torch.randn(8, 128)
+    on_tt = copy.deepcopy(layer).to("tt")
+    knn.block_float_(on_tt.weight.detach())
+    given = on_tt(x.to("tt")).cpu()
+    knn.place(on_tt, weight=1)
+    assert knn.storage_format(on_tt.weight) == "bfp8"
+    assert knn.placement(on_tt.weight) == (
+        "Sharded(dim=1)" if cards > 1 else "Replicated"
+    )
+    close(on_tt(x.to("tt")), given, 1e-5, 1e-5)
 
 
 def test_decode_loop():

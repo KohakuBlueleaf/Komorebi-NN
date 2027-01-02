@@ -81,8 +81,17 @@ namespace knn::face {
         // A view could not be taken of what its elements lay in, so they were laid in
         // their own order; nothing lays them by taps or patches again (Map::whole()).
         bool plain = false;
+        // The dim of its tensor that its values are split on over the cards, whatever
+        // the calls that write them prefer; -1: none. placed: the user's choice, else the
+        // library's, for want of room (Storage::Role).
+        struct Along {
+            int dim = -1;
+            bool placed = false;
+        };
+
+        Along along = along_scope();
         // Its values are kept whole on every card (parameters).
-        bool everywhere = everywhere_scope();
+        bool everywhere = everywhere_scope() && along.dim < 0;
 
         // Guards what is above it.
         mutable Latch latch;
@@ -99,6 +108,8 @@ namespace knn::face {
 
         // While true on this thread, new storages are `everywhere`.
         static bool& everywhere_scope();
+        // While its dim is not -1 on this thread, new storages are split so.
+        static Along& along_scope();
     };
 
     // The open device; opened on first use by komorebi_nn.device.
@@ -139,6 +150,8 @@ namespace knn::face {
     Placement place_for(const at::Tensor& t, DType dtype, const Dims& shape);
     // `t` is kept whole on every card from now on, or need not be.
     void keep_everywhere(const at::Tensor& t, bool on);
+    // `t` is split as `along` says from now on, and what it holds is moved there.
+    void keep_split(const at::Tensor& t, TtStorage::Along along);
     // The storage holds `bytes`; what it held stays, 0 frees it.
     void resize_storage(c10::StorageImpl* storage, size_t bytes);
 

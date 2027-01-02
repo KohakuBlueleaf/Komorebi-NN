@@ -617,6 +617,11 @@ namespace knn::face {
         return on;
     }
 
+    TtStorage::Along& TtStorage::along_scope() {
+        thread_local Along along;
+        return along;
+    }
+
     namespace {
 
         bool same(const Input& a, const Input& b) {
@@ -791,6 +796,10 @@ namespace knn::face {
         if (storage_of(t).everywhere) {
             return Placement::same();
         }
+        const int along = storage_of(t).along.dim;
+        if (along >= 0 && bridge().cards() > 1 && shape == dims(t.sizes())) {
+            return Placement::split(along);
+        }
         const bool image = shape.size() == 3 && channels_last(view_of(t));
         const Placement at = bridge().placement_for(dtype, shape);
         // one image's pixels stay together: its channels are split
@@ -800,6 +809,7 @@ namespace knn::face {
     void keep_everywhere(const at::Tensor& t, bool on) {
         TtStorage& st = on ? closed(t) : storage_of(t);
         st.everywhere = on;
+        st.along = {};
         if (!on || !st.base) {
             return;
         }
@@ -808,6 +818,58 @@ namespace knn::face {
         }
         st.base.base.storage->role = Storage::Role::weight;
     }
+
+    void keep_split(const at::Tensor& t, TtStorage::Along along) {
+        TORCH_CHECK(
+            fills(t), "only a whole tensor can be split over the cards, not a view of one"
+        );
+        TtStorage& st = closed(t);
+        st.everywhere = false;
+        st.along = along;
+        Bridge& b = bridge();
+        if (!st.base && !st.pending.defined()) {
+            return;
+        }
+        const bool block = is_block_float(st.base.dtype());
+        const int64_t each = (t.size(along.dim) + b.cards() - 1) / b.cards();
+        TORCH_CHECK(
+            !block || along.dim != t.dim() - 1 || each % 32 == 0,
+            "a ",
+            name(st.base.dtype()),
+            " weight of ",
+            t.size(along.dim),
+            " columns is not split along them: 16 neighbours share an exponent, and a "
+            "card's part has to be a multiple of 32. Split another dim, or store it as a "
+            "block float unsplit"
+        );
+        if (b.cards() == 1) {
+            return;
+        }
+        const auto role = along.placed ? Storage::Role::placed : Storage::Role::spread;
+        const Input in = block ? factor(t) : elements(t);
+        const auto now = lies(in, b.cards());
+        if (now.kept && now.at == Placement::split(along.dim)) {
+            st.base.base.storage->role = role;
+            return;
+        }
+        const Tensor made = b.place(in, Placement::split(along.dim), role);
+        st.base = permuted(Input(made), order_of(view_of(t)));
+        st.shared.reset();
+    }
+
+    namespace {
+
+        // Where its storage says the values of `t` are kept, now that it has some.
+        void keep(const at::Tensor& t) {
+            const TtStorage& st = storage_of(t);
+            if (st.along.dim >= 0 && fills(t)) {
+                keep_split(t, st.along);
+            } else if (st.everywhere) {
+                keep_everywhere(t, true);
+            }
+        }
+
+    }  // namespace
 
     void resize_storage(c10::StorageImpl* storage, size_t bytes) {
         auto& st = *static_cast<TtStorage*>(storage->data_ptr().get_context());
@@ -1119,6 +1181,7 @@ namespace knn::face {
         to.pending = from.pending;
         to.constant = from.constant;
         to.everywhere = from.everywhere;
+        to.along = from.along;
     }
 
     void check_holds(at::ScalarType type, const at::Scalar& v) {
@@ -1162,7 +1225,8 @@ namespace knn::face {
         overwritten(dst);
         const bool stays =
             (  // an open value, here as it is
-                value.dtype() == held && !storage_of(dst).everywhere && is_blank(dst) &&
+                value.dtype() == held && !storage_of(dst).everywhere &&
+                storage_of(dst).along.dim < 0 && is_blank(dst) &&
                 fills(dst) && composed(value, View::whole(dims(dst.sizes())))
             );
         Input from = stays ? value : b.closed(value);
@@ -1185,7 +1249,7 @@ namespace knn::face {
         st.base = permuted(from, order_of(wanted));
         st.owner = bridge_if_open();
         st.dtype = element_type(dst.scalar_type());
-        keep_everywhere(dst, st.everywhere);
+        keep(dst);
     }
 
     Reads& current_reads() {
@@ -1476,7 +1540,7 @@ namespace knn::face {
                 st.shared.reset();
                 st.owner = bridge_if_open();
                 st.dtype = element_type(dst.scalar_type());
-                keep_everywhere(dst, st.everywhere);
+                keep(dst);
             } else if (into[k]) {
                 storage_of(dst).base.base = results[k].base;
             } else {

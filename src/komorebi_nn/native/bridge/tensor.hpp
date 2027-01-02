@@ -245,8 +245,10 @@ namespace knn {
 
         // What a call may do about where it lies. data: it follows the calls. weight:
         // it stays whole on every card. placed: it stays where the user put it, and
-        // other operands go to it.
-        enum class Role : uint8_t { data, weight, placed };
+        // other operands go to it. spread: a weight that the library split because no
+        // card has room for all; a call takes it where it is or gathers it, whichever
+        // is sooner.
+        enum class Role : uint8_t { data, weight, placed, spread };
         std::atomic<Role> role{Role::data};
 
         // The Bridge's: copies of this storage's tensors at other placements, kept

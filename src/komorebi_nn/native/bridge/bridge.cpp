@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "bridge/card/pages.hpp"
+#include "bridge/crossings.hpp"
 #include "bridge/hints.hpp"
 #include "bridge/numerics.hpp"
 #include "bridge/placing.hpp"
@@ -147,6 +148,7 @@ namespace knn {
         Tensor terms;  // null once summed
         Tensor sum;    // null until then
         DType dtype;   // of the sum
+        crossings::Maker maker;
 
         Terms() {
             ++opens_;
@@ -433,7 +435,13 @@ namespace knn {
                     );
                 });
             }
-            keep(base, copy, order, bits, by);
+            // A weight is split because there is no room for it whole: what is gathered of
+            // it goes after the call. Kept, it would be gone by the next step all the
+            // same, and leave the free memory in pieces.
+            const bool spread = base.storage->role == Storage::Role::spread;
+            if (!spread || at == base.placement) {
+                keep(base, copy, order, bits, by);
+            }
         }
         if (given) {
             recorder->copied(base, at, order, bits, by, copy);
@@ -639,8 +647,10 @@ namespace knn {
     std::vector<Tensor> Bridge::exchanged(
         std::span<const Tensor> in, Placement at, DType dtype
     ) {
+        const crossings::Exchange exchange;
         std::vector<Tensor> from, to, out;
         for (const Tensor& each : in) {
+            exchange.add(each, at, cards_);
             out.push_back(fresh(dtype, each.shape, at, each.layout == Layout::row));
             if (each.count()) {
                 from.push_back(each);
@@ -681,6 +691,7 @@ namespace knn {
         const auto held = std::make_shared<Terms>();
         held->terms = partial;
         held->dtype = dtype;
+        held->maker = crossings::Maker::here();
         open_.push_back(held);
         open_bytes_ += bytes_of(partial.dtype, partial.count());
         if (open_bytes_ > kMostOpen) {
@@ -697,9 +708,11 @@ namespace knn {
             }
         }
         for (const DType dtype : {DType::fp32, DType::bf16}) {
+            const crossings::Exchange exchange;
             std::vector<Tensor> terms, sums;
             for (const auto& one : left) {
                 if (one->dtype == dtype) {
+                    exchange.add(one->terms, kSame, cards_, one->maker);
                     terms.push_back(one->terms);
                     sums.push_back(fresh_sum(one->terms, dtype));
                     counters_.exchanged_bytes += (
@@ -1791,7 +1804,9 @@ namespace knn {
             if (its == Storage::Role::data) {
                 return its;
             }
-            role = its == Storage::Role::placed ? its : role;
+            if (role != Storage::Role::placed && its != Storage::Role::weight) {
+                role = its;
+            }
         }
         return inputs.empty() ? Storage::Role::data : role;
     }
@@ -1875,9 +1890,10 @@ namespace knn {
     }
 
     Tensor Bridge::recoded(const Tensor& in, DType dtype) {
-        // rows are cut nowhere, their elements share exponents
+        // rows are cut between tiles alone, their elements share exponents
         const int last = in.shape.size() - 1;
-        const bool cut = in.placement == Placement::split(last);
+        const bool tiles = extent(in.shape[last], cards_, 0).size % 32 == 0;
+        const bool cut = in.placement == Placement::split(last) && !tiles;
         const bool lines = cards_ > 1 && part_empty(in.shape, in.placement, cards_);
         const Tensor from = cut || lines ? exchanged(in, kSame, in.dtype) : in;
         const Tensor out = fresh(dtype, from.shape, from.placement);
@@ -2646,9 +2662,15 @@ namespace knn {
             );
         });
         ++counters_.exchanges;
-        with_room([&] {
-            device_->combine(terms, sums);
-        });
+        {
+            const crossings::Exchange exchange;
+            for (const Tensor& term : terms) {
+                exchange.add(term, kSame, cards_);
+            }
+            with_room([&] {
+                device_->combine(terms, sums);
+            });
+        }
         NormalizeGrads out;
         out.weight = wanted[1] ? Input(sums[0]) : Input{};
         out.bias = wanted[2] ? Input(sums[1]) : Input{};
@@ -4074,6 +4096,12 @@ namespace knn {
         with_room([&] {
             device_->gather(from, by, dim, out);
         });
+        // What is read of a table that is split for want of room lies as if that were
+        // whole: else all that follows would be split along its features.
+        const bool spread = in.base.storage->role == Storage::Role::spread;
+        if (spread && way.out.kind == Placement::kSplit && way.out.at != dim) {
+            return exchanged(out, placement_for(out.dtype, shape), out.dtype);
+        }
         return out;
     }
 

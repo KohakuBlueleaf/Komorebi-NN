@@ -25,6 +25,7 @@ from komorebi_nn.device import (
     reset_fallback_counts,
     synchronize,
 )
+from komorebi_nn.fitting import fit
 from komorebi_nn.placing import (
     colwise,
     place,
@@ -64,6 +65,7 @@ __all__ = [
     "device",
     "diff_stats",
     "fallback_counts",
+    "fit",
     "format_stats",
     "greedy_decode",
     "kernel",

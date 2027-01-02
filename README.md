@@ -363,7 +363,7 @@ sets the pace.*
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the
 least time. A large batch is split along its images. The parameters stay on both cards, because every image needs them.
 Tensors below 4 MiB are not split: each card works on all of them, because half of so short a call saves less than the
-second card's commands cost. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
+second card's commands cost. A model that fits on neither card is [split over the two](docs/running.md#a-model-larger-than-a-card). `shard`, `replicate`, `colwise` and `rowwise` place a tensor
 by hand, and `placement(x)` says where one is.
 
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their sum.
