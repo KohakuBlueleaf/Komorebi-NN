@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include <c10/util/SmallVector.h>
+#include <pybind11/pybind11.h>
 
 #include "bridge/card/device.hpp"
 #include "bridge/numerics.hpp"
@@ -18,12 +19,13 @@ namespace knn::face::line {
 
     namespace {
 
+        using namespace std::string_literals;
         using Storages = Listed::Storages;
 
         constexpr size_t kMost = 8;         // calls held
         constexpr size_t kMostValues = 64;  // that they name
         // Calls open on the card for a line to begin, and for it to go on.
-        constexpr size_t kBegins = 8, kGoesOn = 2;
+        std::atomic<size_t> g_begins{8}, g_goes_on{2};
         // A cut that no command spans in one of so many lines stays one.
         constexpr uint32_t kTries = 16;
         constexpr size_t kMostNodes = 1 << 14;
@@ -78,8 +80,8 @@ namespace knn::face::line {
                 return giver_.load() == std::this_thread::get_id();
             }
 
-            // The line's lock. Who has it may wait for the cards, and need there what
-            // this thread holds.
+            // The line's lock. Who has it may wait for the cards, and need there
+            // Python's, which this thread may hold.
             Lock locked();
             void clear();
             void drop_lists();
@@ -94,11 +96,15 @@ namespace knn::face::line {
             bool give_joint(const Joint& joint);
             std::shared_ptr<const Joint> record(uint64_t wanted);
             void give_each();
+            [[noreturn]] void drop(const std::string& why);
             // The storage of each value.
             Storages storages() const;
 
             std::mutex lock_;
             std::atomic<std::thread::id> giver_{};  // gives what is held
+            // That of the calls. Nothing here asks for the open one: who closes it has
+            // its lock while the line is given.
+            std::shared_ptr<Bridge> bridge_;
             std::vector<Item> items_;
             std::vector<Value> values_;
             std::thread::id owner_;
@@ -110,9 +116,13 @@ namespace knn::face::line {
             std::unordered_multimap<uint64_t, uint32_t> children_;
         };
 
+        Line*& place_of_line() {
+            static Line* made = new Line;  // not ended before the last call
+            return made;
+        }
+
         Line& line() {
-            static Line* const made = new Line;  // not ended before the last call
-            return *made;
+            return *place_of_line();
         }
 
         std::atomic<bool> g_on{[] {
@@ -126,16 +136,18 @@ namespace knn::face::line {
             return asked == nullptr || std::string_view(asked) != "0";
         }()};
 
-        Queue& queue() {
-            return static_cast<CardMemory&>(bridge().device()).queue();
+        Queue& queue_of(Bridge& bridge) {
+            return static_cast<CardMemory&>(bridge.device()).queue();
         }
 
         Line::Lock Line::locked() {
             Lock lock(lock_, std::try_to_lock);
             if (!lock) {
-                queue().aside([&] {
-                    lock.lock();
-                });
+                std::optional<pybind11::gil_scoped_release> release;
+                if (PyGILState_Check()) {
+                    release.emplace();
+                }
+                lock.lock();
             }
             return lock;
         }
@@ -143,6 +155,7 @@ namespace knn::face::line {
         void Line::clear() {
             items_.clear();
             values_.clear();
+            bridge_.reset();
             reads_ = broken_ = false;
             waiting::any.store(false, std::memory_order_release);
         }
@@ -224,7 +237,15 @@ namespace knn::face::line {
             Listed::Given given,
             const at::Tensor* into
         ) {
-            if (is_giver() || (call->alone && !waiting::any)) {
+            if (is_giver()) {
+                return std::nullopt;
+            }
+            auto open = bridge_if_open();
+            if (!open) {
+                return std::nullopt;
+            }
+            Queue& queue = queue_of(*open);
+            if (!waiting::any && (call->alone || !queue.is_behind(g_begins))) {
                 return std::nullopt;
             }
             auto outside = call->list->outside_of(given);
@@ -234,7 +255,7 @@ namespace knn::face::line {
             const Numerics now = numerics::current();
             const Lock lock = locked();
             const bool goes_on = (
-                owner_ == std::this_thread::get_id() && items_.size() < kMost &&
+                !broken_ && bridge_ == open && owner_ == std::this_thread::get_id() && items_.size() < kMost &&
                 values_.size() + outside->size() <= kMostValues &&
                 now.fidelity == numerics_.fidelity && now.approx == numerics_.approx &&
                 now.strict == numerics_.strict
@@ -266,7 +287,7 @@ namespace knn::face::line {
                 }
             }
             const Note& note = call->list->result();
-            auto made = queue().promise(note.bytes, items_.empty() ? kBegins : kGoesOn);
+            auto made = queue.promise(note.bytes, items_.empty() ? g_begins : g_goes_on);
             if (made == nullptr) {  // the cards wait for it, or have little room
                 resolve(true);
                 return std::nullopt;
@@ -292,6 +313,7 @@ namespace knn::face::line {
             reads_ = reads_ || reads;
             owner_ = std::this_thread::get_id();
             numerics_ = now;
+            bridge_ = std::move(open);
             items_.push_back({call, std::move(*outside), node});
             waiting::any.store(true, std::memory_order_release);
             ++held;
@@ -383,11 +405,11 @@ namespace knn::face::line {
         }
 
         // Its memory; what an earlier try has given stays.
-        void place(const std::shared_ptr<Storage>& storage) {
+        void place(Bridge& bridge, const std::shared_ptr<Storage>& storage) {
             auto& held = static_cast<CardStorage&>(*storage);
             if (held.promised) {
-                bridge().with_room_for([&] {
-                    queue().place(held);
+                bridge.with_room_for([&] {
+                    queue_of(bridge).place(held);
                 });
             }
         }
@@ -400,9 +422,9 @@ namespace knn::face::line {
             }
             try {
                 for (const auto& storage : outside) {
-                    place(storage);
+                    place(*bridge_, storage);
                 }
-                queue().replay(*joint.list, outside);
+                queue_of(*bridge_).replay(*joint.list, outside);
             } catch (const OutOfMemory&) {
                 return false;
             } catch (...) {
@@ -419,14 +441,32 @@ namespace knn::face::line {
                 if (item.outside.empty()) {  // given before an interrupt
                     continue;
                 }
-                place(item.outside[item.call->result]);
-                queue().replay(item.call->list->list(), item.outside);
+                try {
+                    place(*bridge_, item.outside[item.call->result]);
+                } catch (const OutOfMemory& error) {
+                    drop(item.call->list->list().steps[0].op + (": "s + error.what()));
+                }
+                queue_of(*bridge_).replay(item.call->list->list(), item.outside);
                 item.outside.clear();  // its memory goes back before the next takes its
             }
         }
 
+        // No memory for a result: who reads one that is not given is told so.
+        void Line::drop(const std::string& why) {
+            for (const Item& item : items_) {
+                if (!item.outside.empty()) {
+                    const auto& made = item.outside[item.call->result];
+                    if (static_cast<CardStorage&>(*made).promised) {
+                        made->fail(why);
+                    }
+                }
+            }
+            clear();
+            throw OutOfMemory(why);
+        }
+
         std::shared_ptr<const Joint> Line::record(uint64_t wanted) {
-            auto& device = dynamic_cast<CardDevice&>(bridge().device());
+            auto& device = dynamic_cast<CardDevice&>(bridge_->device());
             const Recorder::Pause pause;
             Recorder recorder;
             auto joint = std::make_shared<Joint>();
@@ -440,13 +480,13 @@ namespace knn::face::line {
                     for (const CardStorage::Part& part : held.parts) {
                         bytes.push_back(part.bytes);
                     }
-                    bridge().with_room_for([&] {
-                        all[k] = queue().allocate(bytes);
+                    bridge_->with_room_for([&] {
+                        all[k] = queue_of(*bridge_).allocate(bytes);
                     });
                     continue;
                 }
                 if (made) {
-                    place(all[k]);
+                    place(*bridge_, all[k]);
                 } else {
                     recorder.know(held);
                 }
@@ -586,13 +626,23 @@ namespace knn::face::line {
         return g_on.exchange(on);
     }
 
+    std::pair<size_t, size_t> set_behind(size_t begins, size_t goes_on) {
+        return {g_begins.exchange(begins), g_goes_on.exchange(goes_on)};
+    }
+
+    void leave() {
+        waiting::any = false;
+        place_of_line() = new Line;  // what the parent holds is the parent's
+    }
+
     bool forget() {
         return line().forget();
     }
 
     std::vector<std::pair<std::string, int64_t>> counts() {
         const Line& of = line();
-        return {{"held", of.held}, {"joined", of.joined}, {"joint lists", of.lists}};
+        return {{"held", of.held}, {"joined", of.joined}, {"joint lists", of.lists},
+                {"asked late", waiting::late}};
     }
 
 }  // namespace knn::face::line

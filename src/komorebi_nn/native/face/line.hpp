@@ -45,6 +45,11 @@ namespace knn::face::line {
 
     // Whether calls are held; returns what it was.
     bool set_on(bool on);
+    // The calls that have to be open for a line to begin, and for it to go on; returns
+    // what they were.
+    std::pair<size_t, size_t> set_behind(size_t begins, size_t goes_on);
+    // A child process has none of its parent's calls.
+    void leave();
     // Drops the joint lists; false: there is none.
     bool forget();
     std::vector<std::pair<std::string, int64_t>> counts();

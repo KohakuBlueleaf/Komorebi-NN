@@ -11,6 +11,7 @@
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
 #include "face/kept.hpp"
+#include "face/line.hpp"
 #include "face/random.hpp"
 
 namespace knn::face {
@@ -396,6 +397,7 @@ namespace knn::face {
 
     bool leave_bridge() {
         new (&g_lock) std::mutex;  // another thread of the parent may have held it
+        line::leave();
         if (g_bridge) {
             new std::shared_ptr<Bridge>(std::move(g_bridge));
             g_open = nullptr;

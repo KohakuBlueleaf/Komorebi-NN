@@ -163,6 +163,10 @@ namespace knn {
         std::shared_ptr<CardStorage> promise(
             std::span<const uint64_t> bytes, size_t behind
         );
+        // Whether so much more leaves less than promise() leaves free.
+        bool is_tight(std::span<const uint64_t> bytes);
+        // Whether so many calls are open.
+        bool is_behind(size_t calls);
         // Gives a promised storage its memory; OutOfMemory: it stays promised.
         void place(CardStorage& storage);
 
@@ -447,6 +451,7 @@ namespace knn {
         std::optional<Staging> stage(int card, uint64_t bytes);
         void unstage(int card, uint64_t id);
         void release(CardStorage& storage);
+        bool leaves_little(std::span<const uint64_t> bytes) const;
         void take(CardStorage& storage, std::span<const uint64_t> bytes, Lock& lock);
 
         std::mutex mutex_;
@@ -520,6 +525,7 @@ namespace knn {
     inline uint32_t address(const Tensor& tensor, int card) {
         const auto& storage = static_cast<const CardStorage&>(*tensor.storage);
         if (storage.promised.load(std::memory_order_acquire)) {
+            ++waiting::late;
             waiting::give(false);
             if (storage.promised) {
                 throw Error("a result is asked for while it is being given");

@@ -82,6 +82,9 @@ namespace knn {
                 (pages + banks - 1) / banks * bytes_of(dtype, kPageElements)
             );
         }
+        if (waiting::any && queue_->is_tight(bytes)) {
+            waiting::give();  // first who asked first
+        }
         made.storage = queue_->allocate(bytes);
         return made;
     }
@@ -672,6 +675,9 @@ namespace knn {
             waiting::ender();
         }
         queue_->close();
+        if (waiting::any) {  // another thread's, held meanwhile: as what comes too late
+            waiting::ender();
+        }
     }
 
     void CardMemory::wait() {

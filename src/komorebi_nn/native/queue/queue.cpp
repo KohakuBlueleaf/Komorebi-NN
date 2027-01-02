@@ -220,23 +220,33 @@ namespace knn {
         }
     }
 
+    bool Queue::leaves_little(std::span<const uint64_t> bytes) const {
+        constexpr uint64_t kSpare = 8;  // of the memory: one part stays free
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const Card& card = cards_[c];
+            const uint64_t asked = Arena::rounded(bytes[c]) + card.promised;
+            if (card.arena.free() < asked + card.spec.arena_bytes / kSpare) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool Queue::is_tight(std::span<const uint64_t> bytes) {
+        const Lock lock(mutex_);
+        return leaves_little(bytes);
+    }
+
     std::shared_ptr<CardStorage> Queue::promise(
         std::span<const uint64_t> bytes, size_t behind
     ) {
-        constexpr uint64_t kSpare = 8;  // of the memory: one part stays free
         {
             Lock lock(mutex_);
             if (
-                closed_ || timing_ || !lost_.empty() || next_ - 1 - arrived() < behind
+                closed_ || timing_ || !lost_.empty() ||
+                next_ - 1 - arrived() < behind || leaves_little(bytes)
             ) {
                 return nullptr;
-            }
-            for (size_t c = 0; c < cards_.size(); ++c) {
-                const Card& card = cards_[c];
-                const uint64_t asked = Arena::rounded(bytes[c]) + card.promised;
-                if (card.arena.free() < asked + card.spec.arena_bytes / kSpare) {
-                    return nullptr;
-                }
             }
             for (size_t c = 0; c < cards_.size(); ++c) {
                 cards_[c].promised += Arena::rounded(bytes[c]);
@@ -248,6 +258,11 @@ namespace knn {
         }
         storage->promised = true;
         return storage;
+    }
+
+    bool Queue::is_behind(size_t calls) {
+        const Lock lock(mutex_);
+        return !closed_ && next_ - 1 - arrived() >= calls;
     }
 
     void Queue::place(CardStorage& storage) {
@@ -584,6 +599,11 @@ namespace knn {
         std::span<const std::shared_ptr<Storage>> outside,
         std::span<const uint32_t> words
     ) {
+        for (const auto& storage : outside) {
+            if (storage && static_cast<const CardStorage&>(*storage).promised) {
+                throw Error("a list is given a result that is still held");
+            }
+        }
         std::shared_ptr<CardStorage> inner;  // all that lies inside
         if (std::any_of(list.inside.begin(), list.inside.end(), [](uint64_t bytes) {
             return bytes != 0;

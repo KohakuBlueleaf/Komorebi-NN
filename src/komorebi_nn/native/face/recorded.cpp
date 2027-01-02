@@ -122,6 +122,7 @@ namespace knn::face {
         m.def("kept_calls", &kept::counts);
         // Whether eager's calls are held back and joined; returns what it was.
         m.def("hold_calls", &line::set_on, free);
+        m.def("hold_behind", &line::set_behind, free);
         m.def("note", &Note::of);
         m.def("is_part", &is_part);
         m.def("small_parts", &small_parts);
