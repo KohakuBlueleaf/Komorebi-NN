@@ -1907,11 +1907,47 @@ is the largest. A key travels with its element's place.
 A core sorts a run of a line, at most 24576 elements, on its pack CPU, digit by digit of 8
 bits from the lowest: four passes for 32 bits, two for a bf16, one for a u8. Up to 24 elements
 a pass are quicker sorted by their ranks: vectors count how many keys go before each. Short lines go
-several to a core. While a line has several runs, a command merges them two and two: each
+several to a core. A line of several runs goes by an exchange (below). A topk that keeps less than a quarter of
+such a line, and a line that the cores cannot hold at once, have their runs merged, two and two a command: each
 core makes a range of output pages, finds where the range begins in both runs by a search
 through their banks, and then for each page a search in L1 says how many keys come from
 which. Every run and every merge is cut at the elements asked for. Equal keys keep their
 order throughout: digits are placed in order, and a merge takes the first run's first.
+
+### A long line by one exchange
+
+`sort_exchange` (`sort/exchange.h`) reads a line from DRAM once and writes it once. Its cores are a team, and each of a
+core's three compute CPUs has a run and a range of its own:
+
+1. Every CPU sorts its run in L1. A core merges samples of its three runs.
+2. Every core takes all samples, and each CPU picks the first element of its range among them: a splitter, sent to all.
+3. Every CPU halves its run for where each range begins.
+4. Every core takes its ranges of all runs out of the other cores' L1, in the runs' order, and each CPU sorts one by the
+   bits in which its keys still differ. Mover B writes them, to pages that begin and end anywhere.
+
+Elements are compared by (key, run, place in the run), so equal keys are divided like any others and keep their order. A
+splitter misses its rank by less than one step between samples in every run, so a core's share is at most
+n / cores x (1 + cores / samples): the planner takes from 32 to 128 samples a run, the fewest with which that fits L1
+(`most_taken`). On 120 cores a line of 2.8 M elements fits; a longer one is cut into such units, which are then merged.
+Runs are sampled at different parts of a step, since runs that are all alike would else give the same few values.
+
+No core waits for one that waits for it. There are four phases (runs sorted, splitters here, runs cut, ranges taken), and a
+core waits only for what all others did in the phase before; nothing they do there needs a later one. What a core reads
+stays as it is until every core has said that it took its ranges. The words that say so hold the command's number and the
+unit's, so none is cleared and one of a later command is not taken for this one's.
+
+How many cores a line gets is reckoned (`teams_of`): about 17 cycles an element and digit, 28 an element, and 3,200 for each
+core of the team. 32 K elements are quickest on some 30 cores. Several long lines share the cores.
+
+What the time goes to was not what it seemed. A load from L1 takes a CPU 6 cycles a word when four go together and 13 alone,
+a store to a random place 8 to 10, and a count in a table in L1 16, but 4 on the stack, which is the CPU's own memory. The
+tables lie there, and a digit is counted while the one before it is dealt.
+
+| One P150A, us of a sort in a row, random values, by merges / by one exchange | 32 K | 256 K | 2 M | 16 M |
+|---|---:|---:|---:|---:|
+| bf16 | 309 / 160 | 1,015 / 410 | 5,154 / 1,401 | 48,684 / 20,695 |
+| fp32 | 389 / 197 | 1,252 / 492 | 6,559 / 1,836 | 62,444 / 26,615 |
+| int32 | 388 / 186 | 1,252 / 491 | 6,577 / 1,698 | 62,386 / 25,434 |
 
 A topk leaves most elements out before it sorts. Of a run of 256 elements or more, and about five times
 those asked for, the pack CPU takes the best of each of 64 groups (more for more than 51 elements), the elements

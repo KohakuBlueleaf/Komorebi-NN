@@ -930,6 +930,64 @@ class Local(
         )
 
     @km.handler(overlay=True)
+    def sort_exchange(self):
+        """One nn::SortExchange, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/exchange_move.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            return nn::read_sort_exchange(
+                       movement,
+                       block,
+                       command.sequence,
+                       rank,
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       work,
+                       drained,
+                       freed
+                   ) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.mail,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../sort/exchange_compute.hpp"
+            nn::sort_exchange(compute, work, drained, done);
+            """,
+            takes=[self.work, self.drained, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/exchange_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_sort_exchange(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
     def scan(self):
         """One nn::Scan, the command's block."""
         rank = self.rank
