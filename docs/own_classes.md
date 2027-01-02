@@ -7,7 +7,10 @@ summary: What a class of Komorebi gets on the card, how to divide the work of on
 
 A [formula](own_kernels.md#a-formula) says what one element is. This page is for what it cannot say, and shows how to
 get from the formula you have to a class that uses the card well. The times are microseconds a call, many calls after
-another, `bfloat16` on one card.
+another with their results kept, `bfloat16` on one card at 1,343 MHz or more, by `docs/measure/own.py` where it has the
+shape. Torch's calls are faster here than in older versions of this page: eager [gives calls
+together](running.md#calls-given-together) now, so a map behind a product or behind another map costs no trip to the
+card's memory.
 
 | you want | write |
 |---|---|
@@ -15,7 +18,7 @@ another, `bfloat16` on one card.
 | a formula, and beside it a sum, a product or a softmax that torch has | the formula and torch's call |
 | each step from the step before | a class: [a recurrence](#each-step-from-the-one-before) |
 | a sum over a row inside the arithmetic | a class: [a norm](#a-sum-along-a-row) |
-| products that share an input, and something of their results, with nothing written between | a class with a thread: [a gated product](#products-said-as-a-thread) |
+| products and what follows them in one, where torch's calls are not [as fast already](#products-said-as-a-thread) | a class with a thread: a residual, a gated product |
 | full control of which core does what | a class with a handler: [the same product by hand](#dividing-the-work) |
 
 The cores hold one program at a time: the device's own, with every operator and formula, or a class. What a call of a
@@ -24,7 +27,7 @@ class costs beside its work:
 | the call before it is | beside the class's work |
 |---|---|
 | of the same class | 1 to 4 µs |
-| of the device's own, and so is the next | 12 to 15 µs, to put the class on the cores and the device's program back |
+| of the device's own, and so is the next | 12 to 17 µs, to put the class on the cores and the device's program back |
 | of another class | 10 to 20 µs, the more the longer its code is |
 
 An operator that few models use (a sort, say) has its code in the same place, so a class behind it costs the 5 to 13 µs
@@ -38,11 +41,12 @@ follows itself, or for what torch can only do in a loop.
   class that does not use them does the whole work 120 times.
 - **Tiles**: 32 x 32 elements. `x.tiles[r0:r1, c0:c1]` is a rectangle of them in the card's memory, and a `km.Stream` of
   it brings them to the core one after another while it computes.
-- **A core's own memory**, about 1.4 MB, for the fields the class declares (`km.L1[...]`) and the tiles under way.
+- **A core's own memory**, of which some 850 KB are free for the fields the class declares (`km.L1[...]`) and the tiles
+  under way. The device's own buffers keep the rest.
 - **The other cores**: `km.Broadcast` hands a block to a row or a column of cores, `km.all_reduce` adds a field up over
   a group of them.
-- **Tile functions**, which are written as formulas are, and may also see a whole tile or a row of tiles: a product
-  `x @ w`, a sum `km.reduce_sum`.
+- **Tile functions**, which are written as formulas are, and may also see a whole tile or a row of tiles: a product `x @
+  w`, a sum `km.reduce_sum`.
 
 The class's constants and the integers of its handler come from `kernel(...)`, as functions of the inputs' shapes.
 
@@ -100,8 +104,11 @@ line with `self.rank` is the whole division, and the usual one: piece `rank * n 
 
 | steps of 32 x 256 | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| the class | 60 | 832 | 13,229 |
-| a loop of torch's calls | 4,956 | 84,050 | 771,290 |
+| the class | 58 | 836 | 13,261 |
+| a loop of torch's calls | 814 | 13,880 | 830,000 |
+
+The loop is the quicker of two, one that stacks the steps and one that writes each into `y`, from its third run on; its
+first takes two to four times as long, and the times of the longest scatter by a third.
 
 Its limit is in the division too. A step of 32 x 256 is 8 tiles, so 8 cores work and 112 have nothing to do. By the
 count [below](#what-to-ask-before-writing), a step of some 60 tiles would take about as long, on 60 cores; from there on
@@ -113,20 +120,20 @@ the card's memory is what it waits for.
 whole row of tiles, and `.col()` gives each row's sum back to every tile of it.
 
 Torch has a kernel for the plain norm, and it is as good or better: 26 µs for the class against 18 for `F.rms_norm` at
-1,024 rows of 1,024, and 181 against 173 at 16,384. The class pays when more is in it. With a learned scale and a gate,
-`F.rms_norm(x, ...) * g` in one, over rows of 2,048 that two cores or more share:
+1,024 rows of 1,024, and 177 against 167 at 16,384. More in the class does not turn that. With a learned scale and a
+gate, `F.rms_norm(x, ...) * g` in one, over rows of 2,048 that two cores or more share:
 
 | rows of 2,048 | 64 | 1,024 | 16,384 |
 |---|---|---|---|
 | the class | 21 | 77 | 882 |
-| `F.rms_norm(x, (2048,), w) * g` | 41 | 132 | 1,275 |
+| `F.rms_norm(x, (2048,), w) * g` | 17 | 65 | 858 |
 
-Torch's two calls write the normed tensor to the card's memory and read it again; the class does not.
+So write such a class for a norm that torch does not have.
 
 ## Products said as a thread
 
-`y = (x @ a) * silu(x @ b)`, a gated product. A class may have a **thread** instead of a handler: it says what one tile
-of the result is, and Komorebi divides the work.
+`y = (x @ w1) * silu(x @ w2)`, a gated product. A class may have a **thread** instead of a handler: it says what one
+tile of the result is, and Komorebi divides the work.
 
 ```python
 import komorebi as km
@@ -134,38 +141,39 @@ import komorebi_nn
 
 
 @km.tile_function
-def gated(up, gate):
-    return up * km.silu(gate)
+def gated(a, b):
+    return a * km.silu(b)
 
 
 class GatedProduct(km.Program):
-    K = km.constant()  # tiles
+
+    K = km.constant()  # the tiles in a row of x
     x: km.Tensor
-    a: km.Tensor
-    b: km.Tensor
+    w1: km.Tensor
+    w2: km.Tensor
     y: km.Tensor
 
     @km.thread
     def tile(self, i, j):
-        up = km.Held[km.fp32, 32, 32]()
-        gate = km.Held[km.fp32, 32, 32]()
+        a = km.Held[km.fp32, 32, 32]()  # a tile of sums, zero at first
+        b = km.Held[km.fp32, 32, 32]()
         for k in range(self.K):
-            up += self.x.tiles[i, k] @ self.a.tiles[k, j]
-            gate += self.x.tiles[i, k] @ self.b.tiles[k, j]
-        self.y.tiles[i, j] = gated(up, gate)
+            a += self.x.tiles[i, k] @ self.w1.tiles[k, j]
+            b += self.x.tiles[i, k] @ self.w2.tiles[k, j]
+        self.y.tiles[i, j] = gated(a, b)
 
 
 product = komorebi_nn.kernel(
     GatedProduct,
-    y=lambda x, a, b: (*x.shape[:-1], a.shape[-1]),
-    K=lambda x, a, b: -(-x.shape[-1] // 32),
+    y=lambda x, w1, w2: (x.shape[0], w1.shape[1]),
+    K=lambda x, w1, w2: -(-x.shape[1] // 32),
 )
 ```
 
 What the cores share follows from the indices. `x.tiles[i, k]` does not name `j`, so one core reads it and hands it to
 all that make a tile of row `i`; the weights go the other way. Both products use the same `x`, which is read once. How
 many threads a core takes, how much of the loop goes in one step, and in how many rounds where the sums do not fit a
-core's memory, is chosen from the shapes. `print(product.planned(x, a, b).made[0].report())` says all of it.
+core's memory, is chosen from the shapes. `print(product.planned(x, w1, w2).made[0].report())` says all of it.
 
 After the loop, the stored tile may use more tensors: `self.r.tiles[i, j]`, a residual; `self.g.tiles[0, j].row()`, one
 row for all, read once:
@@ -177,35 +185,36 @@ row for all, read once:
 It may store more than one result, all of one shape, and what they share is made once:
 
 ```python
-        self.y.tiles[i, j] = gated(up, gate)
-        self.z.tiles[i, j] = gate
+        self.y.tiles[i, j] = gated(a, b)
+        self.z.tiles[i, j] = b
 ```
 
 `komorebi_nn.kernel(..., y=shape, z=shape)` then gives a tuple of both.
 
-[own_kernel_thread.py](../examples/own_kernel_thread.py) runs the first two, and
-[Komorebi's page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads)
-has the whole form. Microseconds a call, one job, the three in turns, each behind itself; "alone" is the thread's own
-command in Komorebi, without what a call of a class has around it, here 3 to 26 µs:
+[own_kernel_thread.py](../examples/own_kernel_thread.py) runs the first two, and [Komorebi's
+page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads) has the
+whole form. Microseconds a call, the three in turns, each behind itself:
 
-| `x` | weights | the thread | alone | [by hand](#dividing-the-work) | `(x @ a) * F.silu(x @ b)` |
-|---|---|---|---|---|---|
-| 64 x 1,024 | 1,024 x 2,048 | 79 | 66 | 109 | **58** |
-| 320 x 1,024 | 1,024 x 2,048 | **74** | 69 | 108 | 84 |
-| 1,024 x 1,024 | 1,024 x 2,048 | **97** | 89 | 136 | 156 |
-| 4,096 x 1,024 | 1,024 x 2,048 | 282 | 267 | **272** | 458 |
-| 16,384 x 1,024 | 1,024 x 2,048 | **1,045** | 1,026 | **1,045** | 1,582 |
-| 4,096 x 512 | 512 x 4,096 | **403** | 397 | 405 | 807 |
-| 320 x 2,048 | 2,048 x 640 | **44** | 38 | 124 | 58 |
+| `x` | weights | the thread | [by hand](#dividing-the-work) | `(x @ w1) * F.silu(x @ w2)` |
+|---|---|---|---|---|
+| 64 x 1,024 | 1,024 x 2,048 | 77 | 107 | **54** |
+| 320 x 1,024 | 1,024 x 2,048 | **72** | 107 | 76 |
+| 1,024 x 1,024 | 1,024 x 2,048 | **95** | 134 | 140 |
+| 4,096 x 1,024 | 1,024 x 2,048 | 268 | 269 | **189** |
+| 16,384 x 1,024 | 1,024 x 2,048 | 1,041 | 1,045 | **771** |
+| 4,096 x 512 | 512 x 4,096 | 402 | 406 | **244** |
+| 320 x 2,048 | 2,048 x 640 | 43 | 121 | **33** |
 
 | `r + (x @ w) * g`, weights 1,024 x 2,048, rows of `x` | 64 | 320 | 1,024 | 4,096 | 16,384 |
 |---|---|---|---|---|---|
-| the thread | 46 | **50** | **61** | **181** | **651** |
-| alone | 43 | 44 | 57 | 165 | 625 |
-| torch's calls | **36** | 57 | 122 | 391 | 1,322 |
+| the thread | 44 | 48 | **58** | **171** | **646** |
+| torch's calls | **31** | 47 | 100 | 309 | 1,099 |
 
-The thread is as fast as the class by hand or faster but for 4,096 rows, where it takes 4 % more. Torch's calls win at 64
-rows, for want of cores: 2 rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
+The thread is as fast as the class by hand or faster. Torch's calls win most gated products, since the gate is given
+together with the product before it. How many calls are, depends on what the card has waiting: at 1,024 rows some runs
+took 70 µs, at 64 some 40. One by one (`KOMOREBI_NN_HOLD=0`) they take 58, 82, 156, 451 and 1,581 µs for the first five
+rows. The thread wins where both weights are [large](#sizes-that-are-not-whole-tiles), and the residual from 1,024 rows
+on. So measure torch's calls first.
 
 ### Sizes that are not whole tiles
 
@@ -218,11 +227,11 @@ It is kept out of the sum: the last tile of the weights gets zeros there after i
 refused with its sizes: a `K` that leaves the last tile out, a residual with fewer rows than the result, weights with
 leading dimensions (give `w` or `w[0]`, one matrix for all).
 
-| the gated product, weights 3,072 x 8,192 | the thread | `(x @ a) * F.silu(x @ b)` |
+| the gated product, weights 3,072 x 8,192 | the thread | `(x @ w1) * F.silu(x @ w2)` |
 |---|---|---|
-| `x` of 2 x 4,384 x 3,072, whole tiles | **4,443** | 6,256 |
-| `x` of 2 x 4,396 x 3,072 | **4,446** | 7,013 |
-| `x` of 1 x 77 x 100, weights 100 x 50 | **13** | 24 |
+| `x` of 2 x 4,384 x 3,072, whole tiles | **4,457** | 6,018 |
+| `x` of 2 x 4,396 x 3,072 | **4,473** | 6,514 |
+| `x` of 1 x 77 x 100, weights 100 x 50 | **16** | 23 |
 
 A handler says itself which tiles it reads, so only one that is seen to go element by element takes any size: streams
 over `self.partition(y.pages)` of tensors of one shape, and tile functions without a product, a sum or a `.row()`. Any
@@ -237,55 +246,52 @@ again, `x` of `[n, 1024]` and both weights of `[1024, 2048]`: two divisions of t
 right numbers.
 
 **The poor one.** A core makes one column of tiles of `y`. It keeps its column of `a` and `b` in its own memory, and
-streams `x` past them. It is the first that comes to mind, short, and everything the core needs again is kept:
+streams `x` past them. It is the first that comes to mind, short, and everything the core needs again is kept. Both
+classes of this chapter are in [own_kernel_cut.py](../examples/own_kernel_cut.py):
 
 ```python
-@km.tile_function
-def gated(up, gate):
-    return up * km.silu(gate)
-
-
 class ByColumn(km.Program):
-    K = km.constant(32)
-    a1: km.L1[km.bf16, K, 1, 32, 32]
-    b1: km.L1[km.bf16, K, 1, 32, 32]
+
+    K = km.constant(32)  # the tiles in a row of x
+    mine1: km.L1[km.bf16, K, 1, 32, 32]  # in the core's own memory
+    mine2: km.L1[km.bf16, K, 1, 32, 32]
 
     @km.tile_function(fidelity="HiFi2")
     def times(x, w):
         return x @ w
 
     @km.handler
-    def product(
+    def column(
         self,
         x: km.Tensor,
-        a: km.Tensor,
-        b: km.Tensor,
+        w1: km.Tensor,
+        w2: km.Tensor,
         y: km.Tensor,
         rows: int,
         columns: int,
     ):
         if self.rank < columns:
-            mine = self.rank
-            self.a1.fill(km.Stream(a.tiles[0 : self.K, mine : mine + 1]))
-            self.b1.fill(km.Stream(b.tiles[0 : self.K, mine : mine + 1]))
-            for r in range(rows):
-                up = km.tile.zeros(km.fp32)
-                for xb in km.Stream(x.tiles[r : r + 1, 0 : self.K], block=4):
-                    up += self.times(xb, self.a1)
-                gate = km.tile.zeros(km.fp32)
-                for xb in km.Stream(x.tiles[r : r + 1, 0 : self.K], block=4):
-                    gate += self.times(xb, self.b1)
-                y.tiles[r : r + 1, mine : mine + 1].write(gated(up, gate))
+            j = self.rank
+            self.mine1.fill(km.Stream(w1.tiles[0 : self.K, j : j + 1]))
+            self.mine2.fill(km.Stream(w2.tiles[0 : self.K, j : j + 1]))
+            for i in range(rows):
+                a = km.tile.zeros(km.fp32)
+                for xs in km.Stream(x.tiles[i : i + 1, 0 : self.K], block=4):
+                    a += self.times(xs, self.mine1)
+                b = km.tile.zeros(km.fp32)
+                for xs in km.Stream(x.tiles[i : i + 1, 0 : self.K], block=4):
+                    b += self.times(xs, self.mine2)
+                y.tiles[i : i + 1, j : j + 1].write(gated(a, b))
 ```
 
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| a column a core | 74 | 695 | **10,646** |
-| `(x @ a) * F.silu(x @ b)` | 59 | 160 | 1,625 |
+| a column a core | 71 | 698 | **10,667** |
+| `(x @ w1) * F.silu(x @ w2)` | 54 | 140 | 771 |
 
-More than six times slower than torch's calls, and no line of it looks wrong. Count what is read from the card's memory: 64
-cores have a column, and each reads all of `x`, twice. At 16,384 rows `x` is 32 MiB, so 4 GiB are read, and in 10.6 ms
-that is 405 GB a second. The memory gives 496 at most. The cores wait for it, and more cores would wait longer. The
+Fourteen times slower than torch's calls, and no line of it looks wrong. Count what is read from the card's memory: 64
+cores have a column, and each reads all of `x`, twice. At 16,384 rows `x` is 32 MiB, so 4 GiB are read, and in 10.7 ms
+that is 403 GB a second. The memory gives 496 at most. The cores wait for it, and more cores would wait longer. The
 other fault is smaller: 64 columns, so 56 cores do nothing.
 
 **The good one.** `y` is divided both ways, a block for each core of the grid. All cores of one row of the grid need the
@@ -293,104 +299,101 @@ same rows of `x`, and all cores of one column the same columns of the weights. S
 `x` and hands it along the row, one of each column does so with the weights, and a round reads nothing twice:
 
 ```python
-COLUMNS, ROWS = 12, 10  # the grid of cores
+class ByBlock(km.Program):
 
-
-class GatedProduct(km.Program):
-    """Core (i, j) of the grid makes a block of y; x is cast along the rows of cores, both weights
-    together down the columns."""
-
-    K = km.constant(32)  # tiles
-    HIGH = km.constant(1)  # tiles of y a core makes in one round
+    K = km.constant(32)
+    HIGH = km.constant(13)  # a block of y, in tiles
     WIDE = km.constant(6)
-    STEP = km.constant(2)  # tiles of K a cast
-    up: km.L1[km.fp32, HIGH, WIDE, 32, 32]
-    gate: km.L1[km.fp32, HIGH, WIDE, 32, 32]
+    STEP = km.constant(2)  # the tiles of k in one cast
+    a: km.L1[km.fp32, HIGH, WIDE, 32, 32]
+    b: km.L1[km.fp32, HIGH, WIDE, 32, 32]
 
     @km.tile_function(fidelity="HiFi2")
     def times(x, w):
         return x @ w
 
     @km.handler
-    def product(
+    def block(
         self,
         x: km.Tensor,
-        a: km.Tensor,
-        b: km.Tensor,
+        w1: km.Tensor,
+        w2: km.Tensor,
         y: km.Tensor,
         rows: int,
         columns: int,
         rounds: int,
     ):
-        along = km.Broadcast(self, along="row", window=2)
+        across = km.Broadcast(self, along="row", window=2)
         down = km.Broadcast(self, along="column", window=2)
-        left = min(
-            self.x * self.WIDE, columns - 1
-        )  # a core past the edge repeats the last
+        j = min(self.x * self.WIDE, columns - 1)
         for turn in range(rounds):
-            top = min((turn * 10 + self.y) * self.HIGH, rows - 1)
-            for chunk in range(self.K // self.STEP):
-                k = chunk * self.STEP
-                if along.sender():
-                    xs = along.cast(
-                        x.tiles[
-                            top : min(top + self.HIGH, rows), k : k + self.STEP
-                        ].read()
+            i = min((turn * 10 + self.y) * self.HIGH, rows - 1)
+            for step in range(self.K // self.STEP):
+                k = step * self.STEP
+                if across.sender():  # one core of the row reads, the others receive
+                    xs = across.cast(
+                        x.tiles[i : min(i + self.HIGH, rows), k : k + self.STEP].read()
                     )
                 else:
-                    xs = along.arrive()
+                    xs = across.arrive()
                 if down.sender():
                     ws = down.cast(
-                        a.tiles[
-                            k : k + self.STEP, left : min(left + self.WIDE, columns)
+                        w1.tiles[
+                            k : k + self.STEP, j : min(j + self.WIDE, columns)
                         ].read()
                     )
                 else:
                     ws = down.arrive()
-                self.up += self.times(xs, ws)
+                self.a += self.times(xs, ws)
+                # w2 in the same way, into self.b
                 if down.sender():
-                    vs = down.cast(
-                        b.tiles[
-                            k : k + self.STEP, left : min(left + self.WIDE, columns)
+                    ws = down.cast(
+                        w2.tiles[
+                            k : k + self.STEP, j : min(j + self.WIDE, columns)
                         ].read()
                     )
                 else:
-                    vs = down.arrive()
-                self.gate += self.times(xs, vs)
+                    ws = down.arrive()
+                self.b += self.times(xs, ws)
             y.tiles[
-                top : min(top + self.HIGH, rows), left : min(left + self.WIDE, columns)
-            ].write(gated(self.up, self.gate))
+                i : min(i + self.HIGH, rows), j : min(j + self.WIDE, columns)
+            ].write(gated(self.a, self.b))
 
 
-def high(x, a, b):
-    """The tiles of a block's height: as many rounds as the sums need to fit a core's memory."""
-    each = -(-(x.shape[0] // 32) // ROWS)
-    wide = -(-(a.shape[1] // 32) // COLUMNS)
-    rounds = -(-each * wide // 80)
-    return -(-each // rounds)
+def up(a, b):
+    return -(-a // b)
 
 
-product = komorebi_nn.kernel(
-    GatedProduct,
-    y=lambda x, a, b: (x.shape[0], a.shape[1]),
-    K=lambda x, a, b: x.shape[1] // 32,
-    HIGH=high,
-    WIDE=lambda x, a, b: -(-(a.shape[1] // 32) // COLUMNS),
-    rows=lambda x, a, b: x.shape[0] // 32,
-    columns=lambda x, a, b: a.shape[1] // 32,
-    rounds=lambda x, a, b: -(-(x.shape[0] // 32) // (ROWS * high(x, a, b))),
+def cut(x, w1, w2):
+    wide = up(w1.shape[1] // 32, 12)
+    high = up(x.shape[0] // 32, 10)
+    rounds = up(high * wide, 80)
+    high = up(high, rounds)
+    return high, wide, up(x.shape[0] // 32, 10 * high)
+
+
+by_block = komorebi_nn.kernel(
+    ByBlock,
+    y=lambda x, w1, w2: (x.shape[0], w1.shape[1]),
+    K=lambda x, w1, w2: x.shape[1] // 32,
+    HIGH=lambda *given: cut(*given)[0],
+    WIDE=lambda *given: cut(*given)[1],
+    rounds=lambda *given: cut(*given)[2],
+    rows=lambda x, w1, w2: x.shape[0] // 32,
+    columns=lambda x, w1, w2: w1.shape[1] // 32,
 )
 ```
 
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| a block a core | 109 | 139 | **1,080** |
-| a column a core | 74 | 695 | 10,646 |
-| `(x @ a) * F.silu(x @ b)` | 59 | 160 | 1,625 |
+| a block a core | 107 | 134 | **1,045** |
+| a column a core | 71 | 698 | 10,667 |
+| `(x @ w1) * F.silu(x @ w2)` | 54 | 140 | 771 |
 
-It beats torch's calls where there is much to do, because `x` goes past both weights at once and the two products are
-not written between. At 64 rows it loses: that is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own.
-[The thread](#products-said-as-a-thread) divides 64 rows better and is level with it at 16,384.
+Ten times faster than the columns, by the division alone. It does not reach torch's calls: the device gives the gate
+together with the product before it, and its own kernel has a better cut for each of the two products than this one for
+both. At 64 rows `x` is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own. [The
+thread](#products-said-as-a-thread) divides 64 rows better and is level with it at 16,384.
 
 ### What to ask before writing
 
@@ -398,7 +401,7 @@ not written between. At 64 rows it loses: that is 2 rows of tiles, so 2 of the 1
    is the least time the kernel can take. If an input is read once by every core, divide it another way or cast it.
 2. **How many cores have work, and as much as the others?** The slowest core is the kernel's time. At the smallest size
    too.
-3. **What does a core need again, and does it fit?** Of 1.4 MB, a `bfloat16` tile takes 2 KB, an fp32 one 4 KB.
+3. **What does a core need again, and does it fit?** Of 850 KB, a `bfloat16` tile takes 2 KB, an fp32 one 4 KB.
 4. **What does torch take for it?** If a call of torch's does most of the work, that call and a formula beside it are
    the first thing to try.
 
@@ -410,7 +413,7 @@ reason and mostly what to write instead. The ones met first:
 | it says | because | write |
 |---|---|---|
 | `acc += f(...) adds a product, and the tile function ... is neither return a @ b nor return b @ a` | `+=` over a stream is the matrix unit's, and that only adds products | the sum as a step: `acc = f(tile, acc)`, with `return s + ...` in `f` |
-| `this loop adds a product with another field already` | a loop over a stream takes one field for its products | a second loop over the stream, as in `ByColumn`; or casts, as in `GatedProduct` |
+| `this loop adds a product with another field already` | a loop over a stream takes one field for its products | a second loop over the stream, as in `ByColumn`; or casts, as in `ByBlock` |
 | `is filled under an if ... and taken outside it` | a core that skips the `if` would wait for tiles that no one brings | the lines that take it under the same `if` |
 | `is not filled as often as it is freed on every path` | a core on one of the paths would be left with tiles, and the next kernel would wait for it | the line that fills it and those that take it under the same `if`, in the same loops |
 | `the lines do not say which of them goes with a tile of the stream` | the field has several tiles and the stream is not as wide | a rectangle as wide as the field, or a field of one tile |

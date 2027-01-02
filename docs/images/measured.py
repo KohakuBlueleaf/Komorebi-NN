@@ -481,6 +481,16 @@ TRAINING = list(
 )
 
 
+# The ways of examples/own_kernel_cut.py for x of [16384, 1024] and weights of [1024,
+# 2048] in bf16 on one card, by docs/measure/own.py (2027-01-02), us a call.
+OWN_US = {
+    "torch's calls": 771,
+    "one element": 1246,
+    "one tile": 1041,
+    "one core, by columns": 10667,
+    "one core, by blocks": 1045,
+}
+
 # Operators of torch's own table by the kernel family each one needs, written by
 # docs/images/count_families.py. "view": runs nothing; "missing": raises on a card.
 FAMILIES = {

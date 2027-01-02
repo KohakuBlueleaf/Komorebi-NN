@@ -264,62 +264,193 @@ found = model.eval()(images)
 
 ## A kernel of your own
 
-Where torch has no operator for what you want, several calls do it, and each reads its inputs from the card's memory
-and writes its result there. One formula does it in fewer. Read it as if `h` and `g` were numbers: it is computed for
-every element, and `km.row_mean` is the mean of the row the element stands in.
+Torch has no call for everything, and for what it lacks you can write the kernel yourself. Most of that is saying how
+the work is divided: the card has 120 cores, each with its own small memory, and the same arithmetic divided another way
+can take ten times as long. You can leave the division to Komorebi or make it yourself. Here is one computation, the
+gated product inside a SwiGLU layer, `(x @ w1) * silu(x @ w2)`, written at three levels:
+
+| You say | What is worked out for you | For |
+|---|---|---|
+| [what one element is](#one-element), a formula | everything else | arithmetic element by element, with sums and means of a row |
+| [what one tile is](#one-tile), a thread | which core makes which tiles, who reads what and passes it to whom | products, and what follows them |
+| [what one core does](#one-core), a handler | the code for the processors inside the core | a division of your own, steps that need the step before |
+
+A tile is a square of 32 x 32 numbers. The card stores matrices in tiles, and its matrix unit multiplies one tile by
+another.
+
+### One element
 
 ```python
 import komorebi as km
 import torch
-import torch.nn.functional as F
 
 import komorebi_nn
 
-
-@km.tile_function
-def centred(h, g):
-    d = h - km.row_mean(h)
-    return km.silu(d) * g
+kind = {"device": "tt", "dtype": torch.bfloat16}
+x = torch.randn(16384, 1024, **kind)
+w1, w2 = torch.randn(1024, 2048, **kind) / 32, torch.randn(1024, 2048, **kind) / 32
 
 
 @km.tile_function
-def centred_slope(up, h, g):  # up: the gradient of the result
-    d = h - km.row_mean(h)
-    s = km.sigmoid(d)
-    e = up * g * s * (1 + d * (1 - s))
-    return e - km.row_mean(e), up * km.silu(d)  # of h, of g
+def gated(a, b):
+    return a * km.silu(b)
 
 
-gate = komorebi_nn.kernel(centred, grad=centred_slope)
-
-h, g = torch.randn(2, 64, 512, device="tt", dtype=torch.bfloat16).unbind()
-h.requires_grad_(), g.requires_grad_()
-gate(h, g).sum().backward()
+gate = komorebi_nn.kernel(gated)
+y = gate(x @ w1, x @ w2)
 ```
 
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/own-tall-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/images/own-tall-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/own-dark.svg">
-  <img src="docs/images/own-light.svg" width="100%" alt="Left, a formula of two lines: d = h - km.row_mean(h), and return km.silu(d) * g. Ribbons tie its pieces to what they become. km.row_mean(h) becomes the first command, a reduction that makes one mean of each row. The subtraction, silu and the product with g become three steps of the second command, a map: each core reads h, the mean and g, its vector unit does the three steps one after another, and the core writes the result.">
-</picture>
+Read `gated` as if `a` and `b` were numbers: it is computed for every element. Of other elements it can use only sums,
+means and extremes of its row, so it says only the gate, and the two products stay torch's. In return there is nothing
+to divide and nothing to compile. It takes any shape, broadcasts, runs on both cards and has its place in a graph of
+`torch.compile`. Its gradient is [a second formula](docs/own_kernels.md#its-gradient).
 
-*A line of a formula, and what the cores do with it. The mean of a row needs the whole row, so it is a command before
-the other; the rest is one.*
+### One tile
 
-Nothing is compiled for it: the steps travel with the call, and the first one runs at once. With torch's operators the
-same is four commands, and every value between them goes through DRAM. For 2048 x 5120 elements in bfloat16 the
-formula took 294 µs and torch's operators 448. A gradient is checked against torch's own on the CPU, in float64:
+To have the products in the kernel too, say what one tile of `y` is: the sum over `k` of tiles of `x` times tiles of the
+weights, and then the gate.
 
 ```python
-a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
-(F.silu(a - a.mean(-1, keepdim=True)) * b).sum().backward()
-print((h.grad.cpu() - a.grad).abs().max(), (g.grad.cpu() - b.grad).abs().max())
+class GatedProduct(km.Program):
+    K = km.constant()  # the tiles in a row of x
+    x: km.Tensor
+    w1: km.Tensor
+    w2: km.Tensor
+    y: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        a = km.Held[km.fp32, 32, 32]()  # a tile of sums, zero at first
+        b = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            a += self.x.tiles[i, k] @ self.w1.tiles[k, j]
+            b += self.x.tiles[i, k] @ self.w2.tiles[k, j]
+        self.y.tiles[i, j] = gated(a, b)
+
+
+product = komorebi_nn.kernel(
+    GatedProduct,
+    y=lambda x, w1, w2: (x.shape[0], w1.shape[1]),
+    K=lambda x, w1, w2: -(-x.shape[1] // 32),
+)
+y = product(x, w1, w2)
 ```
 
-Here the largest differences were 0.008 and 0.009, bfloat16's rounding. A formula takes any shape, views, broadcasting
-and both cards, and joins the others around it under `torch.compile`. What it cannot say, a product with what follows
-it or a recurrence, is a class of Komorebi: [Kernels of your own](docs/own_kernels.md) has both.
+`komorebi_nn.kernel` is told the shape of the result and the value of `K`, both from the shapes of the inputs. `tile` is
+run once for each tile of `y`, here 512 x 64 times, and says nothing of cores. **The division follows from the
+indices.** `x.tiles[i, k]` does not name `j`, so all tiles in row `i` of `y` need the same tile of `x`: one core reads
+it from DRAM and casts it to the others that make row `i`. The weights do not name `i` and go the other way. How many
+tiles a core makes follows from the shapes, and the kernel tells you:
+
+```python
+print(product.planned(x, w1, w2).made[0].report())
+# ...
+#   512 x 64 threads on 12 x 10 cores, 9 of i by 7 of j a core; i along the rows of cores
+#   5 rounds, 5 of i by 1 of j: the sums of one take 516,096 B of a core's L1
+# ...
+```
+
+### One core
+
+At this level you cut the tiles. All 120 cores run the same handler. Each asks which one it is, `self.rank` of 120 or
+column `self.x` and row `self.y` of the grid, and takes its tiles by that. The first cut that comes to mind gives each
+core one column of `y`:
+
+```python
+# ByColumn: this core makes column j of y
+j = self.rank
+self.mine1.fill(km.Stream(w1.tiles[0 : self.K, j : j + 1]))
+self.mine2.fill(km.Stream(w2.tiles[0 : self.K, j : j + 1]))
+for i in range(rows):
+    a = km.tile.zeros(km.fp32)
+    for xs in km.Stream(x.tiles[i : i + 1, 0 : self.K], block=4):
+        a += self.times(xs, self.mine1)
+    # ... b in the same way, from mine2
+    y.tiles[i : i + 1, j : j + 1].write(gated(a, b))
+```
+
+It keeps its column of both weights in its own memory and lets `x` stream past. Every line is reasonable, and it is the
+slow one: each core at work reads all of `x`. The other cut gives each core a block of `y`, and then **the cores talk to each
+other**. Those in one row of the grid need the same rows of `x`, so one of them reads and casts to the rest; those in
+one column share the weights in the same way:
+
+```python
+# ByBlock: this core makes HIGH x WIDE tiles of y, from row i and column j, in each round
+across = km.Broadcast(self, along="row", window=2)
+down = km.Broadcast(self, along="column", window=2)
+j = min(self.x * self.WIDE, columns - 1)
+for turn in range(rounds):
+    i = min((turn * 10 + self.y) * self.HIGH, rows - 1)
+    for step in range(self.K // self.STEP):
+        k = step * self.STEP
+        if across.sender():  # one core of the row reads, the others receive
+            xs = across.cast(
+                x.tiles[i : min(i + self.HIGH, rows), k : k + self.STEP].read()
+            )
+        else:
+            xs = across.arrive()
+        # ... ws in the same way from w1, down the column
+        self.a += self.times(xs, ws)
+        # ... and w2, into self.b
+    y.tiles[
+        i : min(i + self.HIGH, rows), j : min(j + self.WIDE, columns)
+    ].write(gated(self.a, self.b))
+```
+
+Both classes are whole in [own_kernel_cut.py](examples/own_kernel_cut.py), which runs all the ways of this section and
+holds them against the CPU.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/own-cut-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/own-cut-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/own-cut-dark.svg">
+  <img src="docs/images/own-cut-light.svg" width="100%" alt="Two cuts of y for the 120 cores, side by side. Cut by columns: 64 cores make a column of tiles each and 56 have none; each of the 64 reads its column of the weights and all of x from DRAM, x twice, 4 GiB in all; 10.7 milliseconds. Cut by blocks: 110 cores make 13 by 6 tiles in each of 4 rounds; the first core of each row of the grid reads its part of x and passes it along the row, the last core of each column reads a part of the weights and passes it up the column, so x is read from DRAM once, 32 MiB; 1.0 milliseconds.">
+</picture>
+
+*The tiles of `y` on the 120 cores, for `x` of 16,384 x 1,024 and weights of 1,024 x 2,048. At the left of each, what
+one core takes of `x` and the weights and makes of `y`, schematically.*
+
+**The cut alone makes it ten times faster.** By columns, 64 cores each read all of `x` twice. That is 4 GiB for a matrix
+of 32 MiB, about as fast as the DRAM can give it, and the other 56 cores have nothing to do. By blocks, `x` is read
+once. All the ways, in microseconds a call:
+
+| Rows of `x` | 64 | 1,024 | 16,384 |
+|---|---:|---:|---:|
+| one element: torch's products, your gate | 53 | 136 | 1,246 |
+| one tile | 77 | **95** | 1,041 |
+| one core, by columns | 71 | 698 | 10,667 |
+| one core, by blocks | 107 | 134 | 1,045 |
+| torch's calls, one by one | 58 | 156 | 1,581 |
+| torch's calls, joined by the device | 54 | 140 | **771** |
+
+*One card, bfloat16, weights of 1,024 x 2,048; medians of calls in a row, at 1,343 MHz or more. Torch's calls are
+`(x @ w1) * F.silu(x @ w2)`. At 1,024 rows they took 70 µs in some runs: how many of them the device joins depends on
+what it has waiting.*
+
+**Torch's own calls come first.** Given in a row, the device [joins them](docs/running.md#calls-given-together), the gate to
+the product before it, and at 16,384 rows none of the kernels above is as fast. Measure them before you write a class, and
+write one for what they do badly or cannot say. `r + (x @ w1) * g`, a residual with one row of scales, takes 646 µs as a
+thread and 1,099 with torch's calls, at the same 16,384 rows. A recurrence, `h[t] = a[t] * h[t-1] + b[t]`, over 1,024
+steps of 32 x 256 takes 836 µs as a handler and some 14,000 as a loop in Python. Both are in
+[From a formula to a class](docs/own_classes.md), with what to ask before choosing a cut.
+
+### Before you write a class
+
+A formula is a command like the device's own. A class, with a thread or a handler, is a program of its own, and that has
+its price:
+
+- **Changing programs takes time.** The cores hold one program at a time. A class between other calls costs about 15 µs
+  more, to change to it and back, so it is for work of 30 µs and more.
+- **It is compiled at its first call**, in about 3.5 s. [`build`](docs/running.md#building-before-a-card-is-taken) does
+  that ahead, without a card.
+- **`torch.compile` does not take it into its graph.** The class runs between two graphs.
+- **Two cards take as long as one**: each does the whole.
+- **Sizes.** A thread takes any. A handler that picks its tiles itself needs multiples of 32 in the last two dimensions.
+- **More tensors** may follow a thread's sums. A bias of shape `[1, 2048]` is `a + self.bias.tiles[0, j].row()`: one
+  row, the same for all.
+- **Its gradient** is [a Python function](docs/own_kernels.md#a-class) you give as `grad=`.
+
+[Kernels of your own](docs/own_kernels.md) has all that a formula may contain, and the rest about classes.
 
 ## How it works
 

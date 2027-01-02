@@ -96,6 +96,36 @@ A row counts all the result's columns: an operand that is broadcast along it cou
 behind the end of a last tile does not count. The results keep the formula's one shape, so a sum alone is better
 `x.sum(-1)`. In a gradient each such value gives one of its own: that of `x - km.row_mean(x)` is `d - km.row_mean(d)`.
 
+A whole example, `silu(h - mean) * g` with its [gradient](#its-gradient), and what the cores do with it:
+
+```python
+@km.tile_function
+def centred(h, g):
+    d = h - km.row_mean(h)
+    return km.silu(d) * g
+
+
+@km.tile_function
+def centred_slope(up, h, g):  # up: the gradient of the result
+    d = h - km.row_mean(h)
+    s = km.sigmoid(d)
+    e = up * g * s * (1 + d * (1 - s))
+    return e - km.row_mean(e), up * km.silu(d)  # of h, of g
+
+
+gate = komorebi_nn.kernel(centred, grad=centred_slope)
+```
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/own-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/own-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/own-dark.svg">
+  <img src="images/own-light.svg" width="100%" alt="Left, a formula of two lines: d = h - km.row_mean(h), and return km.silu(d) * g. Ribbons tie its pieces to what they become. km.row_mean(h) becomes the first command, a reduction that makes one mean of each row. The subtraction, silu and the product with g become three steps of the second command, a map: each core reads h, the mean and g, its vector unit does the three steps one after another, and the core writes the result.">
+</picture>
+
+The mean needs the whole row, so it is a command before the other; the rest is one. For 2,048 x 5,120 elements in bf16
+it takes 294 µs, torch's operators 299.
+
 A sum over another dimension, a product of matrices or any other neighbour's value is not in a formula: use torch's
 operators beside it, or a class. Such a line is refused by name at the first call. One formula has at most 8 tensors, 4
 results and about 90 operations; a longer one is two formulas.
@@ -131,23 +161,25 @@ a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
 
 ### What it costs
 
-`silu(h) * g` in bf16 on one card, in microseconds a call, 60 calls after another and the wait for the last:
+`silu(h) * g` in bf16 on one card, in microseconds a call, calls after another with their results kept and the wait for
+the last:
 
 | | formula | `F.silu(h) * g` | the class below |
 |---|---|---|---|
-| 64 x 512 | 10 | 9 | 9 |
-| 512 x 1280 | 12 | 27 | 17 |
-| 2048 x 5120 | 165 | 304 | 201 |
-| 64 x 512, with the backward | 95 | 75 | 104 |
-| 2048 x 5120, with the backward | 681 | 846 | 651 |
+| 64 x 512 | 13 | 10 | 11 |
+| 512 x 1280 | 14 | 13 | 17 |
+| 2048 x 5120 | 142 | 154 | 197 |
+| 64 x 512, with the backward | 150 | 99 | 156 |
+| 2048 x 5120, with the backward | 686 | 652 | 655 |
 
 The small ones are the host's time to give the command; the card is done sooner. The class follows itself here; between
-other calls it costs [12 to 15 µs more](own_classes.md).
+other calls it costs [12 to 17 µs more](own_classes.md).
 
-A formula is one of the device's own [maps](internals/kernels.md#a-map): it runs in the queue with every other operation,
-several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs it without a card. Written with torch's
-operators, each of them reads its inputs from the card's memory and writes its result there; a formula reads and writes
-once, which is what it saves on large tensors.
+A formula is one of the device's own [maps](internals/kernels.md#a-map): it runs in the queue with every other
+operation, several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs it without a card. A formula
+reads and writes the card's memory once. Torch's operators, one by one, do so each; in a row the device [gives them
+together](running.md#calls-given-together), and then there is little between the two. A formula does it always, and its
+values between are never rounded to bf16.
 
 Where a call's tensors and results are bf16, `silu`, `tanh`, `sigmoid` and `exp` are right to 2^-11 or better, not to
 fp32, wherever only products, quotients, signs and magnitudes follow them: `h * km.tanh(g * 0.25)` is within 0.51 of a bf16's
@@ -181,12 +213,14 @@ the gradient works in a model that is not compiled.
 
 ## A class
 
-A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one for
-what a formula cannot say, or to try an order of work of your own.
+A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one
+for what a formula cannot say, or to try an order of work of your own.
 [own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long.
-[own_kernel_thread.py](../examples/own_kernel_thread.py) says a gated product and a residual by one tile of the result.
-[From a formula to a class](own_classes.md) shows how to write one that is fast, with a recurrence and a gated product,
-and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
+[own_kernel_cut.py](../examples/own_kernel_cut.py) writes one gated product as a formula, as a thread and as two
+handlers. [own_kernel_thread.py](../examples/own_kernel_thread.py) says a gated product and a residual by one tile of
+the result. [From a formula to a class](own_classes.md) shows how to write one that is fast, with a recurrence and a
+gated product, and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi)
+explains the language.
 
 ```python
 matmul = komorebi_nn.kernel(
