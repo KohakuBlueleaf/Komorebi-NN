@@ -124,7 +124,7 @@ gate = komorebi_nn.kernel(centred, grad=centred_slope)
 </picture>
 
 The mean needs the whole row, so it is a command before the other; the rest is one. For 2,048 x 5,120 elements in bf16
-it takes 294 µs, torch's operators 299.
+it takes 295 µs, torch's operators 298.
 
 A sum over another dimension, a product of matrices or any other neighbour's value is not in a formula: use torch's
 operators beside it, or a class. Such a line is refused by name at the first call. One formula has at most 8 tensors, 4

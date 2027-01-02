@@ -104,8 +104,8 @@ line with `self.rank` is the whole division, and the usual one: piece `rank * n 
 
 | steps of 32 x 256 | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| the class | 58 | 836 | 13,261 |
-| a loop of torch's calls | 814 | 13,880 | 830,000 |
+| the class | 58 | 835 | 13,219 |
+| a loop of torch's calls | 824 | 13,985 | 830,000 |
 
 The loop is the quicker of two, one that stacks the steps and one that writes each into `y`, from its third run on; its
 first takes two to four times as long, and the times of the longest scatter by a third.
@@ -390,9 +390,11 @@ by_block = komorebi_nn.kernel(
 | a column a core | 71 | 698 | 10,667 |
 | `(x @ w1) * F.silu(x @ w2)` | 54 | 140 | 771 |
 
-Ten times faster than the columns, by the division alone. It does not reach torch's calls: the device gives the gate
-together with the product before it, and its own kernel has a better cut for each of the two products than this one for
-both. At 64 rows `x` is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own. [The
+Ten times faster than the columns, by the division alone. It does not reach torch's calls. The device's own product
+takes all of `k` in one step where this one takes 2 tiles of it at a time and keeps the sums in the core's memory
+between; it keeps the weights from block to block where this one reads them in each of its 4 rounds; and it can run the
+gate [while the matrix unit multiplies on](internals/kernels.md#a-product-that-ends-its-result), where this one runs it
+after the sums. At 64 rows `x` is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own. [The
 thread](#products-said-as-a-thread) divides 64 rows better and is level with it at 16,384.
 
 ### What to ask before writing

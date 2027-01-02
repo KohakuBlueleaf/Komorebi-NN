@@ -427,12 +427,9 @@ once. All the ways, in microseconds a call:
 `(x @ w1) * F.silu(x @ w2)`. At 1,024 rows they took 70 µs in some runs: how many of them the device joins depends on
 what it has waiting.*
 
-**Torch's own calls come first.** Given in a row, the device [joins them](docs/running.md#calls-given-together), the gate to
-the product before it, and at 16,384 rows none of the kernels above is as fast. Measure them before you write a class, and
-write one for what they do badly or cannot say. `r + (x @ w1) * g`, a residual with one row of scales, takes 646 µs as a
-thread and 1,099 with torch's calls, at the same 16,384 rows. A recurrence, `h[t] = a[t] * h[t-1] + b[t]`, over 1,024
-steps of 32 x 256 takes 836 µs as a handler and some 14,000 as a loop in Python. Both are in
-[From a formula to a class](docs/own_classes.md), with what to ask before choosing a cut.
+**On large inputs torch's own calls are the quickest here.** Given in a row, the device
+[joins them](docs/running.md#calls-given-together) into fewer commands, and at 16,384 rows none of the kernels above is as
+fast; at 1,024 the thread is. So measure torch's calls before you write a class.
 
 ### Before you write a class
 
@@ -450,7 +447,12 @@ its price:
   row, the same for all.
 - **Its gradient** is [a Python function](docs/own_kernels.md#a-class) you give as `grad=`.
 
-[Kernels of your own](docs/own_kernels.md) has all that a formula may contain, and the rest about classes.
+[Kernels of your own](docs/own_kernels.md) has all that a formula may contain, and [From a formula to a
+class](docs/own_classes.md) what to ask before choosing a cut.
+
+**Where a class wins** is what torch's calls can only do step by step: a recurrence, `h[t] = a[t] * h[t-1] + b[t]`, over
+1,024 steps of 32 x 256 takes 835 µs [as a handler](docs/own_classes.md#each-step-from-the-one-before) and 13,985 as a
+loop of torch's calls, on one card in bfloat16.
 
 ## How it works
 
