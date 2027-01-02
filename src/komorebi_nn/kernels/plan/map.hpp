@@ -1694,6 +1694,35 @@ namespace nn::plan {
         return {made.store, input.sizes, input.strides, 0};
     }
 
+    // An input whose page is composed of more source pages than a core holds (a dense
+    // matrix turned): laid in order first, by blocks. A dim it repeats stays one.
+    inline View turned_as(
+        const View& place,
+        const View& input,
+        const std::vector<int64_t>& sizes,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const PageCost cost = cost_of(spread(input, sizes), place);
+        const double bytes = double(kPageItems << item_shift(input.store.type));
+        if (cost.reads * bytes < 0.5 * kArenaLeast) {
+            return input;
+        }
+        View source = input;
+        for (size_t i = 0; i < source.sizes.size(); ++i) {
+            source.sizes[i] = source.strides[i] == 0 ? 1 : source.sizes[i];
+        }
+        View made = (
+            View::whole({0, input.store.type, place.store.tiles, source.sizes})
+        );
+        if (pages_of(made.store) <= 1) {
+            return input;
+        }
+        made.store.address = scratch_of(made.store, card);
+        plan_move(source.sizes, source, made, card, commands);
+        return made;
+    }
+
     // outputs[k] = program(inputs), an input's size of 1 broadcast. `first`: where this
     // card's part begins in the whole output, for index leaves (empty: 0).
     inline void plan_map(
@@ -1747,7 +1776,11 @@ namespace nn::plan {
         const Store to = place.store;
         std::vector<View> laid;
         for (const View& input : inputs) {
-            laid.push_back(laid_as(to, input, card, commands));
+            laid.push_back(
+                turned_as(
+                    place, laid_as(to, input, card, commands), sizes, card, commands
+                )
+            );
         }
         Command command;
         std::vector<MapOutput> writes;
