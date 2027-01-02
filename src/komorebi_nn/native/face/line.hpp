@@ -26,6 +26,7 @@ namespace knn::face::line {
         Piece piece;                 // its tensors over a storage that is none
         std::vector<size_t> places;  // of each: where it is among those outside
         size_t result = 0;           // and where the result is
+        bool rounds = false;  // a cast to bf16: who reads it is to see it rounded
         // No call goes on from it: it is not held any more.
         mutable std::atomic<bool> alone{false};
     };

@@ -57,7 +57,7 @@ namespace knn::face::line {
         struct Value {
             const Storage* storage = nullptr;
             long held = 0;  // references of the line's own
-            bool made = false;
+            bool made = false, rounded = false;
         };
 
         class Line {
@@ -91,7 +91,10 @@ namespace knn::face::line {
                 const Storages& outside
             );
             bool is_dead(uint32_t node) const;
-            bool reads_made(const Single& call, const Storages& outside) const;
+            // Whether it reads what the line makes, or of that what a cast rounds.
+            bool reads_made(
+                const Single& call, const Storages& outside, bool rounded = false
+            ) const;
             void resolve(bool records);
             bool give_joint(const Joint& joint);
             std::shared_ptr<const Joint> record(uint64_t wanted);
@@ -133,7 +136,11 @@ namespace knn::face::line {
             waiting::ender = [] {
                 line().end();
             };
-            return asked == nullptr || std::string_view(asked) != "0";
+            const std::string_view how = asked != nullptr ? asked : "";
+            if (how == "always") {  // for the tests: whatever the cards have to do
+                g_begins = g_goes_on = 0;
+            }
+            return how != "0";
         }()};
 
         Queue& queue_of(Bridge& bridge) {
@@ -218,11 +225,13 @@ namespace knn::face::line {
             return at.tries >= kTries && at.gains < at.tries / kTries;
         }
 
-        bool Line::reads_made(const Single& call, const Storages& outside) const {
+        bool Line::reads_made(
+            const Single& call, const Storages& outside, bool rounded
+        ) const {
             for (size_t k = 0; k < outside.size(); ++k) {
                 for (const Value& value : values_) {
                     if (
-                        k != call.result && value.made &&
+                        k != call.result && (rounded ? value.rounded : value.made) &&
                         value.storage == outside[k].get()
                     ) {
                         return true;
@@ -265,7 +274,8 @@ namespace knn::face::line {
             }
             const bool is_map = std::holds_alternative<HeldMap>(call->piece);
             bool reads = reads_made(*call, *outside);
-            if (reads && !is_map) {  // nothing begins with what is made
+            // nothing begins with what is made; a map would not see a cast's rounding
+            if (reads && (!is_map || reads_made(*call, *outside, true))) {
                 resolve(true);
             }
             uint32_t node = 0;
@@ -308,6 +318,7 @@ namespace knn::face::line {
                 Value& value = values_[at.reads[k]];
                 value.storage = (*outside)[k].get();
                 value.made = value.made || k == call->result;
+                value.rounded = value.rounded || (k == call->result && call->rounds);
                 ++value.held;
             }
             reads_ = reads_ || reads;
@@ -609,6 +620,11 @@ namespace knn::face::line {
         whole = whole && last == made->result &&
             std::ranges::count(made->places, last) == 1 &&
             (map == nullptr || map->outputs.size() == 1);
+        made->rounds = (
+            map != nullptr && map->program.steps.size() == 1 &&
+            map->inputs.size() == 1 && map->inputs[0].dtype() == DType::fp32 &&
+            map->outputs[0].dtype() == DType::bf16
+        );
         made->list = std::move(list);
         return whole ? made : nullptr;
     }

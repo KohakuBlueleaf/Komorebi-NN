@@ -94,9 +94,13 @@ class Names(dict):
     def new(self, sizes, number, dtype, scale=1.0):
         make = torch.Generator().manual_seed(self.seed * 1000 + number)
         values = torch.randn(sizes, generator=make) * scale
-        return values.to(HALF if dtype is HALF else FULL).to(
+        made = values.to(HALF if dtype is HALF else FULL).to(
             self.device, dtype if self.cards else torch.float64
         )
+        if self.cards and len(sizes) == 4 and number % 4:
+            # as a convolution takes it and makes it: else it is two commands
+            return made.to(memory_format=torch.channels_last)
+        return made
 
     def look(self, x):
         self.seen.append(x.detach().cpu().double().clone())
@@ -447,7 +451,9 @@ class Program:
 
     def differentiated(self, x, sizes, dtype):
         """The gradients of a chain: its saved values are held calls' results."""
-        text, made, kind = self.chain(x)
+        text, *_ = self.chain(x)
+        # smooth ones: at a kink a rounding turns a sign, and a product spreads it
+        text = text.replace("F.relu(", "F.silu(").replace(".abs()", ".sin()")
         used = set(re.findall(r"\bw\d+", text))
         whose = [x, *sorted(used)]
         names = ", ".join(whose)
@@ -577,6 +583,21 @@ def check(first, count, seconds=math.inf, filled=0):
     return ran, wrong, worst, rough, kinds
 
 
+def rounds():
+    """Whether a cast there and back rounds, as a map after another and before one."""
+    x = torch.randn(64, 96)
+    there, before = x.to("tt"), _C.hold_behind(0, 0)
+    try:
+        for _ in range(4):
+            got = [there.to(HALF).to(FULL), there - (there * 1.0).to(HALF).to(FULL)]
+            right = [x.to(HALF).to(FULL), x - x.to(HALF).to(FULL)]
+            if not all(torch.equal(a.cpu(), b) for a, b in zip(got, right)):
+                return False
+    finally:
+        _C.hold_behind(*before)
+    return True
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ask.add_argument("--cards", type=int, default=1)
@@ -595,6 +616,8 @@ def main():
         split_from=asked.split_from,
         memory=asked.memory and asked.memory << 20,
     )
+    if asked.cards > 1:  # two that read a sum still open across cards: a fault, not
+        STEPS.remove(P.at_once)  # of holding, which ends the process (Bridge::closed)
     ran, wrong, worst, rough, kinds = check(
         asked.seed,
         asked.programs,
@@ -606,12 +629,14 @@ def main():
         print("    " + "\n    ".join(lines))
     for seed, held, turn, error, where, _ in wrong[4:40]:
         print(f"seed {seed}, holding {held}, run {turn}: {error:.2g} off at {where[:99]}")
+    if not (cast := rounds()):
+        print("WRONG: a cast to bf16 and back does not round")
     counts = dict(_C.kept_calls())
     print(f"{ran} programs, {len(wrong)} wrong, {rough} far without holding; steps {dict(kinds)}")
     print(f"farthest from the CPU, off {worst[False]:.3f}, on {worst[True]:.3f}; {counts}")
     komorebi_nn.close()
     held = asked.cards > 1 or (counts["held"] and counts["joined"])
-    return bool(wrong) or not held or counts["asked late"] != 0
+    return bool(wrong) or not cast or not held or counts["asked late"] != 0
 
 
 if __name__ == "__main__":

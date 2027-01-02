@@ -166,6 +166,21 @@ its schedule, against the CPU in fp32, and the time of a step of two images of 4
 Look at your own model's output before you keep it. `komorebi_nn.numerics_for(module, fidelity="LoFi")` sets it for a
 part of a model.
 
+## Calls given together
+
+In eager a call is given to the card when the script makes it. While the card has other calls to do, one that could be a
+single command together with the next is held until that is known: a `gelu` behind a `linear`, a sum behind a product or a
+convolution, a map behind a map. What nobody reads between them is then not written. Nothing has to be changed for it.
+
+- **The last bits may differ.** A value between joined calls is not rounded to bf16, and whether two calls are joined
+  depends on how much the card has to do. So two runs of one script may differ in the last bits. A cast to bf16 that the
+  script writes rounds as ever. For equal bits in every run set `KOMOREBI_NN_HOLD=0`, or call
+  `komorebi_nn.hold_calls(False)`.
+- **A script that stops giving calls** may leave up to eight that the card has not been given. They are given by the next
+  call, by whatever reads a value or waits, as `torch.tt.synchronize()`, and when the cards close.
+- **An error** of a held call, no memory for its result for one, may come at a later call.
+- On several cards, and while `komorebi_nn.profile()` runs, no call is held: a profile shows them one by one.
+
 ## The host's clock
 
 The calls of a training step are given by two threads in turns, yours and the one autograd runs `backward()` in. Each is
@@ -195,6 +210,7 @@ Under another governor it may do nothing; `performance` holds the clock up by it
 | `KOMOREBI_NN_CARDS` | how many cards the first use opens |
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
 | `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it, and at `HiFi4` the full functions for bf16 too ([short ones](internals/kernels.md#a-map)): `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
+| `KOMOREBI_NN_HOLD` | `0` gives every eager call by itself, as it comes ([calls given together](#calls-given-together)); `always`, for tests, holds some even when the card has nothing to do |
 | `KOMOREBI_NN_HOST_CLOCK` | how busy, of 1024, the kernel is to take a thread that gives calls for when it sets the clock of its CPU; `0` asks for nothing; unset, 768 ([the host's clock](#the-hosts-clock)) |
 | `KOMOREBI_NN_LOOKUP_COPIES` | `0` keeps no copies in rows of the weights that are looked up by an index ([what they take](internals/changes.md#better-for-a-user)) |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |

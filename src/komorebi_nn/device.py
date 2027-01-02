@@ -286,6 +286,13 @@ def memory_stats(device=None, per_chip=False):
     return stats if per_chip else {k: v * _C.cards() for k, v in stats.items()}
 
 
+def hold_calls(on=True):
+    """Whether eager's calls are held until the next are known and given joined where
+    that is fewer commands (docs/running.md, "Calls given together"). Off, equal calls
+    give equal bits in every run. Returns what it was."""
+    return _C.hold_calls(on)
+
+
 def poison(value=math.nan, only=None):
     """From now on fills the cores' working memory with `value` before every command,
     and the card's memory that a call's commands hand each other when it is made, so

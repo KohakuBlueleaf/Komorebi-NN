@@ -221,6 +221,29 @@ without it (`face/kept.hpp`):
   well, by how the weight lies (`Device::made_of`).
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
+**Calls held.** A kept call of one command with one new result, a map, a product or a convolution, is held while the
+card has others to do, and given joined with those that go on from it (`face/line.hpp`): torch.compile's joining
+([graphs](graphs.md#maps-joined)) without a graph.
+
+- **A line** is up to eight held calls of one thread and one precision, in their order. Nothing overtakes it. It begins
+  with eight calls open on the card and goes on with two, so a card that waits is given each call at once.
+- **Who gives it.** A product that reads what it makes, and a map that reads what a cast to bf16 in it makes, for that is
+  to be rounded; the ninth call, another thread's or precision's; every other call of the device, before it takes the
+  planners' lock (`waiting::give`); whoever waits, reads, writes from the host or asks for memory or time; the close.
+- **Its result** is a storage without an address (`Queue::promise`), which gets one when its call is given. Asking for the
+  address sooner gives the line too, but is a fault: `kept_calls()` counts it as `asked late`, and a list that is given
+  such a storage raises.
+- **What is joined** is found once for a line: a tree has a node for each line so far, and at it the joint lists by which
+  results somebody else still refers to when it is given. Those are written, the others need no memory. Python drops the
+  argument of `gelu(fc1(x))` only after `gelu` has returned: so it falls at the call after it.
+- **What gains nothing** is soon not held: a cut between two calls that in sixteen lines no command spans ends the line
+  there, and a call that never begins a gain is given at once from then on.
+- **Memory.** An eighth of the card's stays free beside what is promised; a tensor that would take of it has the line
+  given first.
+- **An interrupt** while it is given leaves the rest, and what was given is given again: the results are new.
+
+`tests/queue/held_in_torch.py` holds random programs against the CPU, `held_ends.py` how a script may end.
+
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
 planner or a key. `tests/queue/again.py` does it for every family at drawn shapes.
@@ -387,6 +410,8 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
 | `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, two pools, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` `--only rows --part 1/4` to `4/4` and `--only pools` take under a minute each |
 | `python tests/queue/chains_in_torch.py --cards 2` | random programs of a few operators on tensors with many sides of 1, complex ones too, each result used by the next, with kept calls off and on, against the CPU |
+| `python tests/queue/held_in_torch.py` | random programs of maps, products and convolutions with writes in place, views, gradients, threads, precisions and errors between them, with holding off and on, against the CPU; `--memory 256 --filled` with little memory, which holds NaN |
+| `python tests/queue/held_ends.py` | scripts that end, raise, fork, close or are interrupted with calls held |
 | `python tests/face/optimizer_steps.py --cards 2` | ten steps of every fused optimizer with something changed between two (a rate, a weight laid anew, tied weights, a group added, states that share memory, a skipped step and more, alone and mixed), with kept calls off and on, against the CPU |
 | `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
 | `python tests/queue/models_in_torch.py --cards 2` | a language model, a ViT, a net with a group norm and a ResNet-18: every parameter's gradient from two cards against one card's |

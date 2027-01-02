@@ -29,9 +29,9 @@ over: the tinygrad device, the command line tools.
 - **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
   result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
   there, and `memory_format=torch.channels_last` is never needed for speed.
-- **Switches between kernels** (about 90 environment variables). Eight are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
+- **Switches between kernels** (about 90 environment variables). Nine are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
   `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`,
-  `KOMOREBI_NN_LOOKUP_COPIES`, `KOMOREBI_NN_HOST_CLOCK`.
+  `KOMOREBI_NN_LOOKUP_COPIES`, `KOMOREBI_NN_HOST_CLOCK`, `KOMOREBI_NN_HOLD`.
 - **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
 - **Limits on `gather`.** Any dim, any size; an index out of range raises.
 

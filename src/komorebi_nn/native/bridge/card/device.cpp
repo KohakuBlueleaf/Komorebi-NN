@@ -1526,7 +1526,7 @@ namespace knn {
                 steps[1].op == Op::input && steps[2].op == Op::add &&
                 map.inputs.size() == 2 && map.outputs.size() == 1 &&
                 map.program.outputs.size() == 1 && !map.fold &&
-                steps[0].a != steps[1].a && map.outputs[0].whole() &&
+                steps[0].a != steps[1].a &&
                 std::ranges::all_of(map.inputs, [&](const Operand& in) {
                     const DType type = in.dtype();
                     return in.shape == map.outputs[0].shape &&
@@ -1534,6 +1534,40 @@ namespace knn {
                         (type == DType::bf16 || type == DType::fp32);
                 })
             );
+        }
+
+        // `one` with its dims in another order: the same elements.
+        Operand turned(Operand one, const Dims& order) {
+            one.shape = permuted(one.shape, order);
+            for (View& view : one.views) {
+                view.sizes = permuted(view.sizes, order);
+                view.strides = permuted(view.strides, order);
+            }
+            return one;
+        }
+
+        // The order of its dims in which a sum reads what `made` is; empty: none. A
+        // map goes through an image as it lies, a convolution's result is by channels.
+        Dims order_of(const Operand& term, const Operand& made) {
+            const View &from = term.views[0], &to = made.views[0];
+            Dims order;
+            if (!(term.placement == Placement::same())) {
+                return order;
+            }
+            for (int d = 0; d < to.sizes.size(); ++d) {
+                int at = 0;
+                while (
+                    at < from.sizes.size() &&
+                    (from.sizes[at] != to.sizes[d] || from.strides[at] != to.strides[d])
+                ) {
+                    ++at;
+                }
+                if (at == from.sizes.size()) {
+                    return {};
+                }
+                order.push_back(at);
+            }
+            return order;
         }
 
         // Makes the sum that alone reads a product or a convolution a part of it, in
@@ -1556,24 +1590,36 @@ namespace knn {
                 if (map == nullptr || !is_sum(*map)) {
                     continue;
                 }
-                const Operand to = map->outputs[0];
                 for (size_t i = k; i-- > 0;) {  // the later of two first
                     auto* const product = std::get_if<HeldProduct>(&pieces[i]);
                     auto* const window = std::get_if<HeldWindow>(&pieces[i]);
                     if (product == nullptr && window == nullptr) {
                         continue;
                     }
+                    Operand to = map->outputs[0];
+                    Operand terms[] = {map->inputs[0], map->inputs[1]};
                     const Operand made = (
                         product != nullptr
                             ? Operand(product->out, to.views.size())
                             : window->out
                     );
-                    const size_t term = same(map->inputs[0], made) ? 0 : 1;
+                    const size_t term = terms[0].base.storage == made.base.storage
+                        ? 0 : 1;
+                    if (window != nullptr && !same(terms[term], made)) {
+                        const Dims order = order_of(terms[term], made);
+                        if (order.size() != to.shape.size()) {
+                            continue;
+                        }
+                        for (Operand* const one : {&to, &terms[0], &terms[1]}) {
+                            *one = turned(std::move(*one), order);
+                        }
+                    }
                     if (
-                        !same(map->inputs[term], made) ||
+                        !same(terms[term], made) ||
                         (product != nullptr ? product->plus : window->plus) ||
                         made.base.layout != to.base.layout ||
                         !(made.base.shape == to.base.shape) ||
+                        (product != nullptr ? !to.whole() : to.views != made.views) ||
                         to.placement.kind == Placement::kPartial ||
                         wanted(made.base) || readers(made.base) != 1
                     ) {
@@ -1583,7 +1629,7 @@ namespace knn {
                     std::visit(
                         [&](auto& one) {
                             if constexpr (requires { one.plus; }) {
-                                one.plus = map->inputs[1 - term];
+                                one.plus = terms[1 - term];
                                 one.op += "+" + map->op;
                                 if constexpr (requires { one.out.base; }) {
                                     one.out = to;
