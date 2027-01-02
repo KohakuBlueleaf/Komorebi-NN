@@ -16,6 +16,14 @@ knn.block_float_(layer.weight, "bfp4")              # one tensor
 knn.storage_format(layer.weight)                    # "bfp4"
 ```
 
+Before the model is on a card `block_float_linears` only marks the linears, and `.to("tt")` then stores each weight so as it
+goes up, one after the other. So a model that fits only in block floats can be loaded:
+
+```python
+knn.block_float_linears(model)   # on the CPU: marked
+model.to("tt")                   # bfp8 from the start
+```
+
 **When to use it.** When the weights do not fit, or take the room that something else needs. bfp8 halves the
 weights' memory and doubles a matrix product's error. It is not chosen for speed: some products are faster by it, some
 are slower. bfp4 is mostly faster, for the matrix unit takes [one phase](running.md#products-in-one-phase) for it and not
@@ -50,8 +58,8 @@ want it all the same, for the memory: `knn.block_float_(model.lm_head.weight)`.
 **What stores it in full again**: any write into it, an optimizer's step too. Convert a model that you run, not one
 that you train.
 
-**On several cards** a weight may be whole on each or split, but not along its last dimension, whose neighbours
-share exponents: `knn.place` says so. `knn.shard` returns a copy in full.
+**On several cards** a weight may be whole on each or split. Along its last dimension, whose neighbours share exponents, it
+is split only where each card's part is a multiple of 32 columns: `knn.place` says so. `knn.shard` returns a copy in full.
 
 ## Measured
 

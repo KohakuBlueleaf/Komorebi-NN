@@ -221,23 +221,28 @@ without it (`face/kept.hpp`):
   well, by how the weight lies (`Device::made_of`).
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
-**Calls held.** A kept call of one command with one new result, a map, a product or a convolution, is held while the
-card has others to do, and given joined with those that go on from it (`face/line.hpp`): torch.compile's joining
-([graphs](graphs.md#maps-joined)) without a graph.
+**Calls held.** A kept call whose commands are maps, products, convolutions, norms, sums or means, and whose results are
+all new, is held while the card has others to do, and given joined with those that go on from it (`face/line.hpp`):
+torch.compile's joining ([graphs](graphs.md#maps-joined)) without a graph. `linear_backward` is such a call, of two
+products and up to three results; a call with any other command in it is given at once.
 
 - **A line** is up to eight held calls of one thread and one precision, in their order. Nothing overtakes it. It begins
   with eight calls open on the card and goes on with two, so a card that waits is given each call at once.
-- **Who gives it.** A product that reads what it makes, and a map that reads what a cast to bf16 in it makes, for that is
-  to be rounded; the ninth call, another thread's or precision's; every other call of the device, before it takes the
+- **Who gives it.** A map that reads what a cast to bf16 in it makes, for that is to be rounded; the ninth call, another thread's or precision's; every other call of the device, before it takes the
   planners' lock (`waiting::give`); whoever waits, reads, writes from the host or asks for memory or time; the close.
 - **Its result** is a storage without an address (`Queue::promise`), which gets one when its call is given. Asking for the
   address sooner gives the line too, but is a fault: `kept_calls()` counts it as `asked late`, and a list that is given
   such a storage raises.
 - **What is joined** is found once for a line: a tree has a node for each line so far, and at it the joint lists by which
   results somebody else still refers to when it is given. Those are written, the others need no memory. Python drops the
-  argument of `gelu(fc1(x))` only after `gelu` has returned: so it falls at the call after it.
+  argument of `gelu(fc1(x))` only after `gelu` has returned: so it falls at the call after it. Therefore a product that
+  reads what the line makes goes on with it, though it joins nothing: the norm in `fc1(norm(x))` is free only behind it.
+- **Casts.** A cast between bf16 and float32 that alone reads a product, a convolution or a layer norm gives that one's
+  result its type, and a sum behind it is then joined too. The planner makes a weight's gradient and the bias' in one
+  type: both are cast or neither. A norm is made in bf16 out of float32, not the other way round.
 - **What gains nothing** is soon not held: a cut between two calls that in sixteen lines no command spans ends the line
-  there, and a call that never begins a gain is given at once from then on.
+  there, and a call that never begins a gain is given at once from then on. A cut before which somebody still read a
+  result that the joint list leaves out counts as spanned.
 - **Memory.** An eighth of the card's stays free beside what is promised; a tensor that would take of it has the line
   given first.
 - **An interrupt** while it is given leaves the rest, and what was given is given again: the results are new.

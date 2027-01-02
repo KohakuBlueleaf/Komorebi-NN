@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "bridge/bridge.hpp"
+#include "bridge/crossings.hpp"
 #include "komorebi/abi/km_abi.h"
 #include "queue/recording.hpp"
 
@@ -379,7 +380,8 @@ namespace knn {
                 cores,
                 seconds(at[0]),
                 seconds(at[1]),
-                seconds(at[2])
+                seconds(at[2]),
+                open.exchange
             });
         }
     }
@@ -812,6 +814,7 @@ namespace knn {
         open.line = cards_[0].line;
         open.span_card = -1;
         open.timed = timing_;
+        open.exchange = timing_ ? crossings::Exchange::current() : 0;
         open.cores.clear();
         open.programs.clear();
         for (const auto& command : commands) {

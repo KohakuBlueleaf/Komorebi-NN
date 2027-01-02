@@ -317,6 +317,7 @@ namespace knn {
             std::vector<Operand> reads, writes;
             uint32_t line = 0;  // its first
             bool timed = false;
+            uint64_t exchange = 0;  // of a timed call: crossings::Exchange
             // a timed call's first core and cores on each card; no cores: nothing
             std::vector<std::pair<uint32_t, uint32_t>> cores;
             std::vector<uint32_t> programs;  // on each card; of a Turn: the class's
