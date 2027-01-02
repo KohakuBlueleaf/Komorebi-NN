@@ -1,6 +1,7 @@
 """Random programs for the calls that eager holds back and gives joined with the next
 (docs/internals/queue.md, "Calls held"): maps behind maps, behind products and behind
-convolutions, and between them all that a held call could take a wrong value from: a
+convolutions, casts behind norms, products and their gradients, sums that end a line, and
+between them all that a held call could take a wrong value from: a
 write in place to what it reads, a view of its result, memory given back and taken
 again, a gradient, another thread, another precision, a compiled graph, an error.
 
@@ -467,6 +468,54 @@ class Program:
             self.about[name] = self.about[of]
             self.bounded(name)
 
+    def trained(self, x, sizes, dtype):
+        """A linear as under autocast, its weights and norm in float32: casts behind the
+        norm, behind the product and behind the gradients."""
+        n, m = sizes[-1], self.pick(*WIDTHS)
+        given = [x, self.weight(m, n, dtype="FULL")]
+        if self.draw.random() < 0.7:
+            given.append(self.weight(m, dtype="FULL"))
+        y = self.pick("{}.to(FULL)", "F.layer_norm({}.to(FULL), {})", "{}")
+        casts = [y.format(x, sizes[-1:]), *given[1:]]
+        y = f"F.linear({', '.join(f'{one}.to(HALF)' for one in casts)})"
+        y = self.maps(y, self.draw.randrange(2))
+        y = y.replace("F.relu(", "F.silu(").replace(".abs()", ".sin()")
+        if self.draw.random() < 0.7:
+            y = f"({y}).to(FULL)"
+        names = ", ".join(given)
+        k = self.number()
+        new = [f"v{k}_{i}" for i in range(len(given))]
+        self.run(f"{', '.join(new)}, = gradient(lambda {names}: {y}, {names})")
+        for name, of in zip(new, given, strict=True):
+            self.about[name] = self.about[of]
+            self.bounded(name)
+        self.add(f"v{self.number()}", y, ((*sizes[:-1], m), "FULL" if y.endswith(".to(FULL)") else "HALF"))
+
+    def gated(self, x, sizes, dtype):
+        """x + gate * linear, a gate for each matrix or for all."""
+        n = sizes[-1]
+        w, lead = self.weight(n, n, dtype="HALF"), self.pick(sizes[0], 1)
+        g = self.number()
+        self.add(f"g{g}", f"new({(lead, n)}, {g}, HALF, 1.0)", ((lead, n), "HALF"))
+        gate = f"g{g}" + "[:, None]" * (len(sizes) == 3) + "[:, None, None]" * (len(sizes) == 4)
+        y = f"F.linear({x}.to(HALF), {w})"
+        self.add(self.target(), f"{x} + {gate} * {y}", (sizes, dtype))
+
+    def ended(self, *_):
+        """An activation behind a group norm."""
+        x = self.one(*((BATCH, c, 16, 16) for c in CHANNELS))
+        if x is None:
+            return self.add(*self.fresh(self.image()))
+        end = self.pick("F.silu", "F.gelu", "F.relu", "torch.tanh")
+        text = f"{end}(F.group_norm({x}, {self.pick(1, 8, 32)}))"
+        return self.add(self.target(), text, self.about[x])
+
+    def folded(self, x, sizes, dtype):
+        """A sum or a mean, which ends a line."""
+        text, sizes, dtype = self.chain(x)
+        end = self.pick("sum(-1, keepdim=True) * 0.05", "mean(1, keepdim=True)", "mean()")
+        self.add(self.target(), f"{x}.to({dtype}) + ({text}).{end}", (self.about[x][0], dtype))
+
     def elsewhere(self, x, sizes, dtype):
         text, sizes, dtype = self.chain(x)
         self.add(self.target(), f"apart(lambda: {text})", (sizes, dtype))
@@ -526,6 +575,7 @@ P = Program
 STEPS = [P.chained] * 8 + [P.parted] * 6 + [P.written] * 4 + [P.viewed] * 2
 STEPS += [P.gone, P.renewed, P.learned, P.looked, P.reduced, P.normed, P.cast]
 STEPS += [P.gathered, P.differentiated, P.differentiated, P.elsewhere, P.at_once]
+STEPS += [P.trained] * 3 + [P.gated, P.ended, P.folded] * 2
 STEPS += [P.exact, P.compiled, P.calmed, P.failed]
 
 

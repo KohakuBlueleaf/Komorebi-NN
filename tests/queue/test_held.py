@@ -14,6 +14,7 @@ GIVEN = """
     def of(*shape):
         return torch.zeros(*shape, device="tt", dtype=HALF) + 0
     x, y, w, v = of(2, 256, 256), of(2, 256, 256), of(256, 256), of(256, 256)
+    full = x.float()
     image, taps = of(2, 32, 16, 16), of(32, 32, 3, 3)
     image = image.to(memory_format=torch.channels_last)
     def given(call):
@@ -33,11 +34,18 @@ ONE = {
     "a sum behind a product": "y + F.linear(x, w)",
     "a sum behind a convolution": "image + F.conv2d(image, taps, padding=1)",
     "two products of one": "F.silu(F.linear(x, w)) * F.linear(x, v)",
+    "a cast behind a product": "F.linear(x, w).float()",
+    "a cast, then a sum behind a product": "full + F.linear(x, w).float()",
+    "a cast behind a norm": "F.layer_norm(full, (256,)).bfloat16()",
+    "a sum that ends a map": "(x * y).sum()",
+    "casts of both gradients": "[g.float() for g in torch.ops.aten.linear_backward("
+    "x, y, w, [False, True, True])[1:]]",
 }
 TWO = {
     "a value between that stays": "(z := F.linear(x, w), F.silu(z))",
     "two that read one": "(x + y, x * y)",
     "a cast there and back, which rounds": "x.float().bfloat16().tanh()",
+    "a cast norm that a product reads": "F.linear(F.layer_norm(full, (256,)).bfloat16(), w)",
 }
 
 
@@ -67,8 +75,7 @@ def test_what_gives_them():
     asks = dict(
         memory=torch.tt.memory_allocated, event=lambda: point.record() or point.synchronize(),
         write=lambda: x.add_(1), part=lambda: y[:1].zero_(), switch=lambda:
-        _C.hold_calls(True), thread=other, product=lambda: F.linear(made, w),
-        sum=lambda: made.sum(),
+        _C.hold_calls(True), thread=other, softmax=lambda: made.softmax(-1),
     )
     for k, (name, ask) in enumerate(asks.items()):
         for _ in range(4):

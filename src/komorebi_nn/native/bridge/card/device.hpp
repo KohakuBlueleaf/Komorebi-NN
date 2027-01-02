@@ -265,6 +265,7 @@ namespace knn {
         );
         HeldMaps& held_of(Recorder& recorder);
         void conv_now(const HeldWindow& one);
+        void normalize_now(const HeldNorm& one);
 
         // The formula that a product ends with, and its second matrix and that one's
         // bias, where each result is of two sums.

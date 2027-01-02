@@ -1215,9 +1215,11 @@ namespace knn {
         const Tensor& out
     ) {
         if (!put_off(a, b, bias, plus, end, out)) {
-            if (!plus && !end.totals && !end.scale) {
+            if (!plus && !end.scale) {
                 tell([&](std::string op) {
-                    return HeldProduct{a, b, bias, out, std::move(op)};
+                    return HeldProduct{
+                        a, b, bias, out, std::move(op), -1, {}, end.totals
+                    };
                 });
             }
             matmul_now(a, b, bias, plus, end, {}, out);
@@ -1570,21 +1572,135 @@ namespace knn {
             return order;
         }
 
+        // Whether a map makes, of `made` whole, a tensor with each element in the place
+        // it had.
+        bool in_place(const HeldMap& map, const Operand& made) {
+            if (map.inputs.size() != 1 || map.outputs.size() != 1 || map.fold) {
+                return false;
+            }
+            const Operand &in = map.inputs[0], &out = map.outputs[0];
+            const Tensor &from = in.base, &to = out.base;
+            return (
+                from.storage == made.base.storage && from.dtype == made.base.dtype &&
+                from.offset == made.base.offset && to.offset == made.base.offset &&
+                from.shape == made.base.shape && to.shape == from.shape &&
+                from.layout == made.base.layout && to.layout == from.layout &&
+                from.placement == to.placement && in.placement == out.placement &&
+                in.placement.kind != Placement::kPartial && in.views == out.views &&
+                in.shape.count() == from.shape.count()
+            );
+        }
+
+        // Whether it is a cast between the floats that products are made in.
+        bool is_cast(const HeldMap& map) {
+            const auto real = [](const Operand& one) {
+                return one.dtype() == DType::bf16 || one.dtype() == DType::fp32;
+            };
+            return (
+                map.program.steps.size() == 1 &&
+                map.program.steps[0].op == Op::input && map.inputs.size() == 1 &&
+                map.outputs.size() == 1 && real(map.inputs[0]) && real(map.outputs[0])
+            );
+        }
+
+        int readers_of(std::vector<Piece>& pieces, const Tensor& out) {
+            int count = 0;
+            for (Piece& piece : pieces) {
+                each_tensor(
+                    piece,
+                    [&](const Tensor& t) {
+                        count += t.storage == out.storage;
+                    },
+                    [](const Tensor&) {
+                    }
+                );
+            }
+            return count;
+        }
+
+        // Makes a product, a convolution or a norm of rows in the type that a cast
+        // which alone reads it gives it, where it stands. A product and the sums
+        // beside it have one type: both are cast, or none.
+        void casts_in_makers(
+            std::vector<Piece>& pieces,
+            const std::function<bool(const Tensor& out)>& wanted
+        ) {
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                std::vector<Operand> made;
+                bool to_half = false;  // the one type it can be made in
+                if (const auto* const one = std::get_if<HeldProduct>(&pieces[i])) {
+                    made.emplace_back(one->out, one->a.views.size());
+                    if (one->totals) {
+                        made.emplace_back(one->totals, one->a.views.size());
+                    }
+                } else if (
+                    const auto* const window = std::get_if<HeldWindow>(&pieces[i])
+                ) {
+                    made.push_back(window->out);
+                } else if (const auto* const norm = std::get_if<HeldNorm>(&pieces[i])) {
+                    to_half = true;
+                    if (norm->dims == 1u << (norm->x.shape.size() - 1)) {
+                        made.push_back(norm->y);
+                    }
+                }
+                std::vector<size_t> casts;
+                for (const Operand& one : made) {
+                    for (size_t k = i + 1; k < pieces.size(); ++k) {
+                        const auto* const map = std::get_if<HeldMap>(&pieces[k]);
+                        if (
+                            map != nullptr && is_cast(*map) && in_place(*map, one) &&
+                            (!to_half || map->outputs[0].dtype() == DType::bf16) &&
+                            !wanted(one.base) && readers_of(pieces, one.base) == 1
+                        ) {
+                            casts.push_back(k);
+                            break;
+                        }
+                    }
+                }
+                const auto to = [&](size_t which) -> const Tensor& {
+                    return std::get<HeldMap>(pieces[casts[which]]).outputs[0].base;
+                };
+                if (
+                    made.empty() || casts.size() != made.size() ||
+                    to(0).dtype != to(casts.size() - 1).dtype
+                ) {
+                    continue;
+                }
+                if (auto* const one = std::get_if<HeldProduct>(&pieces[i])) {
+                    one->out = to(0);
+                    if (one->totals) {
+                        one->totals = to(1);
+                    }
+                } else if (auto* const window = std::get_if<HeldWindow>(&pieces[i])) {
+                    window->out.base = to(0);
+                } else {
+                    std::get<HeldNorm>(pieces[i]).y.base = to(0);
+                }
+                std::visit(
+                    [&](auto& one) {
+                        if constexpr (requires { one.also; }) {
+                            for (const size_t k : casts) {
+                                const auto& map = std::get<HeldMap>(pieces[k]);
+                                one.op += "+" + map.op;
+                                one.also.push_back(map.node);
+                            }
+                        }
+                    },
+                    pieces[i]
+                );
+                std::ranges::sort(casts, std::greater<>());
+                for (const size_t k : casts) {
+                    pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(k));
+                }
+            }
+        }
+
         // Makes the sum that alone reads a product or a convolution a part of it, in
         // the sum's place: what it adds is there.
         void sums_in_products(
             std::vector<Piece>& pieces,
             const std::function<bool(const Tensor& out)>& wanted
         ) {
-            const auto readers = [&](const Tensor& out) {
-                int count = -1;  // itself
-                for (Piece& piece : pieces) {
-                    each_tensor(piece, [&](const Tensor& t) {
-                        count += t.storage == out.storage;
-                    });
-                }
-                return count;
-            };
             for (size_t k = 1; k < pieces.size(); ++k) {
                 const auto* const map = std::get_if<HeldMap>(&pieces[k]);
                 if (map == nullptr || !is_sum(*map)) {
@@ -1617,11 +1733,12 @@ namespace knn {
                     if (
                         !same(terms[term], made) ||
                         (product != nullptr ? product->plus : window->plus) ||
+                        (product != nullptr && product->totals) ||
                         made.base.layout != to.base.layout ||
                         !(made.base.shape == to.base.shape) ||
                         (product != nullptr ? !to.whole() : to.views != made.views) ||
                         to.placement.kind == Placement::kPartial ||
-                        wanted(made.base) || readers(made.base) != 1
+                        wanted(made.base) || readers_of(pieces, made.base) != 1
                     ) {
                         continue;
                     }
@@ -1631,6 +1748,7 @@ namespace knn {
                             if constexpr (requires { one.plus; }) {
                                 one.plus = terms[1 - term];
                                 one.op += "+" + map->op;
+                                one.also.push_back(map->node);
                                 if constexpr (requires { one.out.base; }) {
                                     one.out = to;
                                 } else {
@@ -1654,59 +1772,64 @@ namespace knn {
         std::vector<Piece> pieces,
         const std::function<bool(const Tensor& out)>& wanted
     ) {
-        for (size_t k = 0; k < pieces.size(); ++k) {
-            std::visit(
-                [&](auto& one) {
-                    one.node = static_cast<int>(k);
-                },
-                pieces[k]
-            );
-        }
-        std::vector<std::pair<const Storage*, int>> made;  // by the maps
-        for (const Piece& piece : pieces) {
-            if (const auto* const map = std::get_if<HeldMap>(&piece)) {
-                made.emplace_back(map->outputs[0].base.storage.get(), map->node);
-            }
-        }
+        casts_in_makers(pieces, wanted);
         sums_in_products(pieces, wanted);
         HeldMaps& held = held_of(*Recorder::current());
-        const auto whose = [&](const auto& one, const Tensor& out) {
+        const auto whose = [](const auto& one) {
             Whose of{one.op, {one.node}};
-            for (const auto& [storage, node] : made) {
-                if (one.plus && storage == out.storage.get()) {
-                    of.nodes.push_back(node);
-                }
+            if constexpr (requires { one.also; }) {
+                of.nodes.insert(of.nodes.end(), one.also.begin(), one.also.end());
             }
             return of;
         };
         for (Piece& piece : pieces) {
             if (auto* const map = std::get_if<HeldMap>(&piece)) {
+                if (map->fold && !held.has_maker(map->inputs[0].base)) {
+                    held.give_maker(map->inputs[0].base);  // a product
+                    as(whose(*map), [&] {
+                        reduce_now(
+                            *map->fold, map->program, map->inputs, map->outputs[0]
+                        );
+                    });
+                    continue;
+                }
                 held.hold(std::move(*map));
             } else if (auto* const product = std::get_if<HeldProduct>(&piece)) {
                 const Tensor& out = product->out;
                 if (
-                    !product->plus && product->b.shape.size() == 2 &&
+                    !product->plus && !product->totals &&
+                    product->b.shape.size() == 2 &&
                     product->a.shape.size() == out.shape.size() &&
                     out.dtype == DType::bf16 && out.layout == Layout::tile &&
                     out.placement.kind != Placement::kPartial
                 ) {
+                    for (const Operand* in : {&product->a, &product->b, &product->bias}) {
+                        if (*in) {
+                            held.give_maker(in->base);
+                        }
+                    }
                     held.hold(std::move(*product));
                     continue;
                 }
-                as(whose(*product, out), [&] {
+                as(whose(*product), [&] {
                     matmul_now(
                         product->a,
                         product->b,
                         product->bias,
                         product->plus,
-                        {},
+                        {product->totals, {}},
                         {},
                         out
                     );
                 });
+            } else if (const auto* const norm = std::get_if<HeldNorm>(&piece)) {
+                held.give_maker(norm->x.base);
+                as(whose(*norm), [&] {
+                    normalize_now(*norm);
+                });
             } else {
                 const HeldWindow& window = std::get<HeldWindow>(piece);
-                as(whose(window, window.out.base), [&] {
+                as(whose(window), [&] {
                     conv_now(window);
                 });
             }
@@ -1734,7 +1857,7 @@ namespace knn {
     }
 
     void CardDevice::conv_now(const HeldWindow& one) {
-        const auto& [x, w, bias, plus, out, window, op, node] = one;
+        const auto& [x, w, bias, plus, out, window, op, node, also] = one;
         const plan::Window how = window_of(window);
         product(
             "conv",
@@ -1803,6 +1926,11 @@ namespace knn {
         // which of two equal values comes first hangs on how they are rounded
         const bool sums = op == ReduceOp::sum || op == ReduceOp::mean;
         if (!sums || !put_off(program, {&in, 1}, {&whole, 1}, how)) {
+            if (sums) {
+                tell([&](std::string op) {
+                    return HeldMap{program, {in}, {whole}, std::move(op), -1, how};
+                });
+            }
             reduce_now(how, program, {&in, 1}, whole);
         }
     }
@@ -1967,6 +2095,19 @@ namespace knn {
         nn::Tail tail,
         bool ones
     ) {
+        HeldNorm one{x, weight, bias, dims, centred, eps, y, mean, rstd, tail, ones, {}};
+        tell([&](std::string op) {
+            HeldNorm told = one;
+            told.op = std::move(op);
+            return told;
+        });
+        normalize_now(one);
+    }
+
+    void CardDevice::normalize_now(const HeldNorm& one) {
+        const auto& [
+            x, weight, bias, dims, centred, eps, y, mean, rstd, tail, ones, op, node, also
+        ] = one;
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
             CallKey::of(dims, centred, eps, x, weight, bias, y, mean, rstd, tail, ones),

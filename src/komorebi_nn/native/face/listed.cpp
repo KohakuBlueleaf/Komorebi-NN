@@ -261,12 +261,17 @@ namespace knn::face {
         }
     }
 
-    bool Listed::is_single() const {
-        const size_t result = place_.empty() ? kNone : place_.back();
+    bool Listed::is_plain() const {
+        for (size_t k = inputs_.size(); k < place_.size(); ++k) {
+            const auto before = place_.begin() + static_cast<std::ptrdiff_t>(k);
+            if (
+                place_[k] == kNone || std::find(place_.begin(), before, place_[k]) != before
+            ) {
+                return false;
+            }
+        }
         return (
-            list_.steps.size() == 1 && outputs_.size() == 1 && result != kNone &&
-            std::find(place_.begin(), place_.end() - 1, result) == place_.end() - 1 &&
-            drawn_.empty() && told_.empty() && looked_.empty() &&
+            !outputs_.empty() && drawn_.empty() && told_.empty() && looked_.empty() &&
             std::ranges::all_of(list_.inside, [](uint64_t bytes) {
                 return bytes == 0;
             })

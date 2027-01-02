@@ -43,6 +43,11 @@ namespace knn {
         void add(Whose& whose, const auto& call) {
             whose.op += (whose.op.empty() ? "" : "+") + call.op;
             whose.nodes.push_back(call.node);
+            if constexpr (requires { call.also; }) {
+                whose.nodes.insert(
+                    whose.nodes.end(), call.also.begin(), call.also.end()
+                );
+            }
         }
 
         // Whether a core would need both overlays of rare steps, which no map can have.
