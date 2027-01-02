@@ -147,7 +147,9 @@ gate = komorebi_nn.kernel(gated, grad=gated_slope)
 gate(h, g).sum().backward()
 ```
 
-What the backward does not need (`g` is a constant) is not computed. Where an input was broadcast, its gradient is
+What the backward does not need (`g` is a constant) is not computed, and of the inputs only those are kept that the
+gradients read: for `x + y * g` with a constant `g`, neither `x` nor `y`. A gradient that is the incoming one, as that of
+`x` there, is that tensor and no copy. Where an input was broadcast, its gradient is
 summed to its shape for you. A gradient that is more than a formula is an ordinary Python function with the same
 arguments, `grad=lambda d, h, g: (...)`, over torch's operators and other kernels; it may return `None` for an input. For a
 gradient of the gradient, `grad=` is itself a kernel with a `grad=`.

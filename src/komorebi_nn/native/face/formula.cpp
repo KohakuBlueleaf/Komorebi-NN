@@ -168,6 +168,24 @@ namespace knn::face {
                 return run(sizes, tensors, numbers, wanted, dtypes, made);
             }
 
+            // Which of the call's tensors the steps `wanted` read.
+            std::set<int> read_by(const std::vector<int>& wanted) const {
+                const auto needed = behind(wanted, std::vector<T>(lines_.size()));
+                std::set<int> out;
+                for (size_t k = 0; k < lines_.size(); ++k) {
+                    if (needed[k] && lines_[k].kind == Line::kTensor) {
+                        out.insert(lines_[k].operands[0]);
+                    }
+                }
+                return out;
+            }
+
+            // The tensor of the call that step `k` is, as it was given; -1: a value.
+            int given_as(int k) const {
+                const Line& line = lines_.at(k);
+                return line.kind == Line::kTensor ? line.operands[0] : -1;
+            }
+
             // Whether a result reads whole rows.
             bool reads_rows(const std::vector<int>& results) const {
                 return std::ranges::any_of(results, [&](int k) {
@@ -561,6 +579,45 @@ namespace knn::face {
             return types;
         }
 
+        // The gradients `wanted` of a call in eager. One that is a result's gradient as it
+        // came, as that of x in x + y, is that tensor and no copy.
+        std::vector<T> gradients_of(
+            const Traced& grad,
+            const std::vector<T>& given,
+            const std::vector<double>& numbers,
+            size_t results,
+            const std::vector<int>& wanted,
+            const std::vector<int>& places
+        ) {
+            const auto types = gradient_types(given, results, wanted);
+            std::vector<T> made(wanted.size());
+            std::vector<int> others;
+            std::vector<at::ScalarType> other_types;
+            for (size_t k = 0; k < wanted.size(); ++k) {
+                const int as = grad.full.given_as(grad.results.at(places[k]));
+                if (
+                    as >= 0 && as < static_cast<int>(results) &&
+                    given[as].scalar_type() == types[k] &&
+                    given[as].sizes() == given[results + wanted[k]].sizes()
+                ) {
+                    made[k] = given[as];
+                } else {
+                    others.push_back(places[k]);
+                    other_types.push_back(types[k]);
+                }
+            }
+            if (!others.empty()) {
+                auto rest = grad.run(given, numbers, &others, &other_types);
+                size_t next = 0;
+                for (T& one : made) {
+                    if (!one.defined()) {
+                        one = std::move(rest[next++]);
+                    }
+                }
+            }
+            return made;
+        }
+
         using Tensors = std::vector<T>;
         using One = T(at::TensorList, at::ArrayRef<double>, int64_t);
         using Several = Tensors(at::TensorList, at::ArrayRef<double>, int64_t);
@@ -589,7 +646,9 @@ namespace knn::face {
                 const c10::intrusive_ptr<Called>& called,
                 int64_t which
             ) {
-                ctx->save_for_backward(tensors.vec());
+                ctx->save_for_backward(
+                    called->formula ? read_later(tensors, *called) : tensors.vec()
+                );
                 ctx->saved_data["called"] = c10::IValue::make_capsule(called);
                 const Traced& steps = *called->traced;
                 if (which < 0) {
@@ -611,6 +670,37 @@ namespace knn::face {
                     )};
                 };
                 return steps.rows ? call(std::true_type{}) : call(std::false_type{});
+            }
+
+            // The tensors as the backward of a call in eager takes them: of one that no
+            // gradient asked for reads, its shape and type alone, over one element.
+            static std::vector<T> read_later(
+                const at::TensorList& tensors, const Called& called
+            ) {
+                const size_t results = called.traced->results.size();
+                const Kept grad = (
+                    called.formula->grad()->traced(behind(results, called.kinds))
+                );
+                std::vector<int> wanted;
+                for (size_t k = 0; k < tensors.size(); ++k) {
+                    if (tensors[k].requires_grad()) {
+                        wanted.push_back(
+                            grad->results.at(called.traced->learned.at(k))
+                        );
+                    }
+                }
+                const std::set<int> read = grad->full.read_by(wanted);
+                std::vector<T> out = tensors.vec();
+                for (size_t k = 0; k < out.size(); ++k) {
+                    if (
+                        out[k].numel() > 1 && !read.contains(static_cast<int>(results + k))
+                    ) {
+                        out[k] = (
+                            at::empty({1}, out[k].options()).expand(out[k].sizes())
+                        );
+                    }
+                }
+                return out;
             }
 
             static std::vector<T> backward(
@@ -666,11 +756,13 @@ namespace knn::face {
                             made.push_back(all.at(k));
                         }
                     } else {
-                        const auto types = gradient_types(given, results, wanted);
-                        made = (
-                            grad.traced(kinds)->run(
-                                given, called.numbers, &places, &types
-                            )
+                        made = gradients_of(
+                            *grad.traced(kinds),
+                            given,
+                            called.numbers,
+                            results,
+                            wanted,
+                            places
                         );
                     }
                 }
