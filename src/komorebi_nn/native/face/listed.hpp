@@ -98,17 +98,17 @@ namespace knn::face {
             return list_.steps.size();
         }
 
-        // ---- for a list of one call with one new result (line.hpp) ----
+        // ---- for a list whose results are all new (line.hpp) ----
 
-        // The storages outside, the result's missing; none: there is no room.
+        // The storages outside, the results' missing; none: there is no room.
         std::optional<Storages> outside_of(Held given) const;
 
         const Recording& list() const {
             return list_;
         }
 
-        const Note& result() const {
-            return outputs_[0];
+        std::span<const Note> results() const {
+            return outputs_;
         }
 
         // Where the storage of this id is among those outside; their count: nowhere.
@@ -120,8 +120,9 @@ namespace knn::face {
             return ids_.size();
         }
 
-        // Whether it is that, and no lookup and no draw is in it.
-        bool is_single() const;
+        // Whether it is that, each result a storage of its own, with nothing made in
+        // between, no lookup and no draw.
+        bool is_plain() const;
 
         // Of the host's memory, and in each bank of the cards what the list holds.
         size_t bytes() const;

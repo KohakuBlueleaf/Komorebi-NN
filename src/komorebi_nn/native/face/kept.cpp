@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <tuple>
 #include <variant>
 
 #include <c10/core/GradMode.h>
@@ -352,7 +353,7 @@ namespace knn::face::kept {
     bool give(const Call& call, const Words& words, Outputs outputs, bool held) {
         if (
             call.single && !held &&
-            line::hold(call.single, words.storages(), outputs[0])
+            line::hold(call.single, words.storages(), outputs)
         ) {
             ++store().given;
             return true;
@@ -367,18 +368,22 @@ namespace knn::face::kept {
     }
 
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words) {
-        if (call.single) {
-            if (auto result = line::hold(call.single, words.storages())) {
-                ++store().given;
-                return std::vector<at::Tensor>{std::move(*result)};
+        std::vector<at::Tensor> listed, drawn;
+        auto results = (
+            call.single ? line::hold(call.single, words.storages()) : std::nullopt
+        );
+        if (results) {
+            listed = std::move(*results);
+        } else {
+            auto made = (
+                call.list->run_new(words.inputs(), words.storages(), words.drawn())
+            );
+            if (!made) {
+                return std::nullopt;
             }
-        }
-        auto made = call.list->run_new(words.inputs(), words.storages(), words.drawn());
-        if (!made) {
-            return std::nullopt;
+            std::tie(listed, drawn) = std::move(*made);
         }
         ++store().given;
-        auto& [listed, drawn] = *made;
         std::vector<at::Tensor> all;
         size_t next = 0, number = 0;
         for (const Call::Kind kind : call.results) {
@@ -693,7 +698,7 @@ namespace knn::face::kept {
                     *recorder, std::move(inputs_), std::move(notes), drawn
                 )
             );
-            if (held_.empty() && outputs.size() == 1) {
+            if (held_.empty()) {
                 call->single = line::single_of(call->list, *recorder);
             }
         }
