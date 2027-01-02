@@ -1723,7 +1723,9 @@ namespace knn {
                 in, beside(in.shape(), at), Call::map, static_cast<int>(n), apart
             ));
         }
-        device_->map(program, operands, outputs);
+        with_room([&] {
+            device_->map(program, operands, outputs);
+        });
         for (size_t k = 0; k < results; ++k) {
             if (after[k]) {
                 moved(k, write(WriteOp::put, into[k].base, into[k].view, made[k]));
@@ -2081,7 +2083,9 @@ namespace knn {
         const Tensor out = (
             fresh(partial ? term_type(dtype) : dtype, out_shape, way.out)
         );
-        device_->reduce(op, from, dims, correction, out);
+        with_room([&] {
+            device_->reduce(op, from, dims, correction, out);
+        });
         return partial ? combined(out, dtype, open) : out;
     }
 
@@ -2139,7 +2143,9 @@ namespace knn {
         const Tensor out = (
             fresh(DType::fp32, shape, split ? Placement::partial(combine) : kSame)
         );
-        device_->norms(term, from, out);
+        with_room([&] {
+            device_->norms(term, from, out);
+        });
         return split ? combined(out, DType::fp32) : out;
     }
 
@@ -2172,7 +2178,9 @@ namespace knn {
         const Placement at = along(in, dim, 3);
         const Tensor out = fresh(dtype, in.shape(), at);
         if (out.count()) {
-            device_->softmax(operand(in, at, Call::softmax, 0), dim, log, out);
+            with_room([&] {
+                device_->softmax(operand(in, at, Call::softmax, 0), dim, log, out);
+            });
         }
         return out;
     }
@@ -2191,9 +2199,11 @@ namespace knn {
         const Tensor dx = fresh(dtype, y.shape(), at);
         if (dx.count()) {
             const Call call = Call::softmax_backward;
-            device_->softmax_backward(
-                operand(g, at, call, 0), operand(y, at, call, 1), dim, log, dx
-            );
+            with_room([&] {
+                device_->softmax_backward(
+                    operand(g, at, call, 0), operand(y, at, call, 1), dim, log, dx
+                );
+            });
         }
         return dx;
     }
@@ -2286,12 +2296,14 @@ namespace knn {
         const Tensor mean = fresh(DType::fp32, stats, at);
         const Tensor var = fresh(DType::fp32, stats, at);
         ++counters_.calls;
-        device_->statistics(
-            operand(in, at, Call::normalize, 0),
-            over,
-            Operand(mean, cards_),
-            Operand(var, cards_)
-        );
+        with_room([&] {
+            device_->statistics(
+                operand(in, at, Call::normalize, 0),
+                over,
+                Operand(mean, cards_),
+                Operand(var, cards_)
+            );
+        });
         return {permuted(Input(mean), back), permuted(Input(var), back)};
     }
 
@@ -2499,19 +2511,21 @@ namespace knn {
         };
         const Input mean = center && keep ? statistic() : Input{};
         const Input rstd = keep ? statistic() : Input{};
-        device_->normalize(
-            from,
-            by,
-            plus,
-            dims,
-            center,
-            eps,
-            located(y, at),
-            mean ? operand(mean, at, call, 4) : Operand{},
-            rstd ? operand(rstd, at, call, 5) : Operand{},
-            tail,
-            ones
-        );
+        with_room([&] {
+            device_->normalize(
+                from,
+                by,
+                plus,
+                dims,
+                center,
+                eps,
+                located(y, at),
+                mean ? operand(mean, at, call, 4) : Operand{},
+                rstd ? operand(rstd, at, call, 5) : Operand{},
+                tail,
+                ones
+            );
+        });
         return {y, mean, rstd};
     }
 
@@ -2552,7 +2566,9 @@ namespace knn {
             lines.push_back(std::move(to));
         }
         const Operand from = operand(x, at, Call::normalize, 0);
-        device_->statistics(from, dims, lines[0], lines[1]);
+        with_room([&] {
+            device_->statistics(from, dims, lines[0], lines[1]);
+        });
         const Tensor all = exchanged(own, kSame, f);
         std::vector<Input> read;
         Expr e;
@@ -2616,17 +2632,19 @@ namespace knn {
             terms.push_back(fresh(f, stats, Placement::partial()));
             sums.push_back(fresh_sum(terms.back(), f));
         }
-        device_->normalize_backward(
-            read(grad, 0),
-            read(x, 1),
-            read(mean, 2),
-            read(rstd, 3),
-            Operand{},
-            dims,
-            Operand{},
-            terms[0],
-            level ? terms[1] : Tensor{}
-        );
+        with_room([&] {
+            device_->normalize_backward(
+                read(grad, 0),
+                read(x, 1),
+                read(mean, 2),
+                read(rstd, 3),
+                Operand{},
+                dims,
+                Operand{},
+                terms[0],
+                level ? terms[1] : Tensor{}
+            );
+        });
         ++counters_.exchanges;
         with_room([&] {
             device_->combine(terms, sums);
@@ -2781,17 +2799,19 @@ namespace knn {
         };
         const Input dx = wanted[0] ? fresh_as(x, x.dtype(), shape, at) : Input{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
-        device_->normalize_backward(
-            from[0],
-            from[1],
-            from[2],
-            from[3],
-            from[4],
-            dims,
-            dx ? located(dx, at) : Operand{},
-            dw,
-            db
-        );
+        with_room([&] {
+            device_->normalize_backward(
+                from[0],
+                from[1],
+                from[2],
+                from[3],
+                from[4],
+                dims,
+                dx ? located(dx, at) : Operand{},
+                dw,
+                db
+            );
+        });
         if (terms) {
             dw = dw ? combined(dw, sums, open) : Tensor{};
             db = db ? combined(db, sums, open) : Tensor{};
@@ -3120,7 +3140,9 @@ namespace knn {
                 const Operand from_a = folded_inner(a, {col, inner->inner}, 0);
                 const Operand from_b = folded_inner(b, {br, inner->inner}, 1);
                 const Ending end = summing(from_a, from_b, part, sums);
-                device_->matmul(from_a, from_b, {}, {}, end, part);
+                with_room([&] {
+                    device_->matmul(from_a, from_b, {}, {}, end, part);
+                });
                 if (end.totals) {
                     *totals = combined(end.totals, dtype, open);
                 }
@@ -3195,7 +3217,9 @@ namespace knn {
         if (way.out.kind == Placement::kPartial) {
             const Tensor part = fresh(DType::fp32, shape, way.out);
             const Ending end = summing(from_a, from_b, part, sums);
-            device_->matmul(from_a, from_b, {}, {}, end, part);
+            with_room([&] {
+                device_->matmul(from_a, from_b, {}, {}, end, part);
+            });
             if (end.totals) {
                 *totals = combined(end.totals, dtype, open);
             }
@@ -3220,7 +3244,9 @@ namespace knn {
             const Placement at = beside(row.shape(), way.out);
             end.scale = operand(row, at, Call::matmul, 6);
         }
-        device_->matmul(from_a, from_b, row_of, more, end, out);
+        with_room([&] {
+            device_->matmul(from_a, from_b, row_of, more, end, out);
+        });
         if (end.totals) {
             *totals = end.totals;
         }
@@ -3288,7 +3314,9 @@ namespace knn {
         const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
         const bool sums = totals != nullptr && (partial || way.inputs[0] == kSame);
         const Ending end = summing(from_a, from_b, out, sums);
-        device_->matmul(from_a, from_b, {}, {}, end, out);
+        with_room([&] {
+            device_->matmul(from_a, from_b, {}, {}, end, out);
+        });
         if (end.totals) {
             *totals = partial ? combined(end.totals, dtype, open) : end.totals;
         }
@@ -3401,7 +3429,9 @@ namespace knn {
         const Operand out = new_image(dtype, shape, way.out);
         Window how = window;
         how.adjoint = phased;
-        device_->conv(from, taps, line, more, how, out);
+        with_room([&] {
+            device_->conv(from, taps, line, more, how, out);
+        });
         return image_of(out);
     }
 
@@ -3470,7 +3500,9 @@ namespace knn {
         const Operand from = image(grad, way.inputs[0], Call::conv_input_grad, 0);
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
         const Operand out = new_image(dtype, x_shape, way.out);
-        device_->conv_input_grad(from, by, window, out);
+        with_room([&] {
+            device_->conv_input_grad(from, by, window, out);
+        });
         return image_of(out);
     }
 
@@ -3516,7 +3548,9 @@ namespace knn {
             fresh(partial ? DType::fp32 : dtype, shape, permuted(way.out, last))
         );
         const Operand taps = permuted(Operand(out, cards_), back);
-        device_->conv_weight_grad(from, by, window, taps);
+        with_room([&] {
+            device_->conv_weight_grad(from, by, window, taps);
+        });
         const Tensor whole = partial ? combined(out, dtype, open) : out;
         return permuted(Input(whole, View::whole(shape)), back);
     }
@@ -3638,12 +3672,16 @@ namespace knn {
         if (Input heads = joined_heads(q, shape, way.out)) {
             const Operand out = located(heads, way.out);
             if (device_->takes(Call::attention, 4, out)) {
-                device_->attention(from[0], from[1], from[2], a, out, lse);
+                with_room([&] {
+                    device_->attention(from[0], from[1], from[2], a, out, lse);
+                });
                 return {heads, lse};
             }
         }
         const Operand out = new_like(q, shape, way.out, Call::attention, 4);
-        device_->attention(from[0], from[1], from[2], a, out, lse);
+        with_room([&] {
+            device_->attention(from[0], from[1], from[2], a, out, lse);
+        });
         return {result(out, q), lse};
     }
 
@@ -3701,19 +3739,21 @@ namespace knn {
             }
         }
         const Tensor dscores = learns ? fresh(q.dtype(), scores, way.out) : Tensor{};
-        device_->attention_backward(
-            from[0],
-            from[1],
-            from[2],
-            from[3],
-            from[4],
-            from[5],
-            a,
-            grads[0],
-            grads[1],
-            grads[2],
-            dscores ? Operand(dscores, cards_) : Operand{}
-        );
+        with_room([&] {
+            device_->attention_backward(
+                from[0],
+                from[1],
+                from[2],
+                from[3],
+                from[4],
+                from[5],
+                a,
+                grads[0],
+                grads[1],
+                grads[2],
+                dscores ? Operand(dscores, cards_) : Operand{}
+            );
+        });
         return {made[0], made[1], made[2], dscores ? Input(dscores) : Input{}};
     }
 
@@ -3746,7 +3786,9 @@ namespace knn {
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand indices = new_image(DType::i32, shape, at);
-        device_->max_pool(from, kernel, window, out, indices);
+        with_room([&] {
+            device_->max_pool(from, kernel, window, out, indices);
+        });
         return {image_of(out), image_of(indices)};
     }
 
@@ -3792,7 +3834,9 @@ namespace knn {
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand at_places = places != nullptr ? new_image(DType::i32, shape, at)
                                                     : Operand{};
-        device_->weigh(from, how, out, at_places);
+        with_room([&] {
+            device_->weigh(from, how, out, at_places);
+        });
         if (places != nullptr) {
             *places = image_of(at_places);
         }
