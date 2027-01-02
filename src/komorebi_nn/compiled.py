@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import torch
 from torch import fx
 from torch._decomp.decompositions import upsample_compute_output_size
+from torch.fx.experimental.symbolic_shapes import GuardOnDataDependentSymNode
 
 from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
@@ -939,11 +940,17 @@ def _own_kernels():
     return found
 
 
-def _resized(whole, x, output_size, *how):
-    """A resize by its "vec" form as `whole`, the form with a kernel. Torch's C++ way
-    takes no size that is a symbol, and its Python one picks elements by an index."""
+def _resized(whole, apart, x, output_size, *how):
+    """A resize by its "vec" form as `whole`, the form with a kernel, for sizes that are
+    numbers: its gradient takes no symbol. A size that is read from a tensor stays one;
+    then a resize with a gradient is `apart`, torch's Python form, picks by an index."""
     *corners, factors = how
     size = upsample_compute_output_size(x.shape, output_size, factors)
+    try:
+        size = [int(n) for n in (*x.shape, *size)][x.dim() :]
+    except GuardOnDataDependentSymNode:
+        if x.requires_grad:
+            return apart(x, output_size, *how)
     return whole(x, size, *corners, *(factors or [None] * len(size)))
 
 
@@ -956,8 +963,9 @@ def _whole_operators():
         for key in TAKEN_APART:
             form.py_kernels.pop(key, None)
         if form._overloadname == "vec":
-            whole = functools.partial(_resized, form.overloadpacket.default)
-            form.py_kernels[torch._C.DispatchKey.CompositeImplicitAutograd] = whole
+            key = torch._C.DispatchKey.CompositeImplicitAutograd
+            whole, apart = form.overloadpacket.default, kept[-1][1].get(key)
+            form.py_kernels[key] = functools.partial(_resized, whole, apart)
         form._dispatch_cache.clear()
     try:
         yield

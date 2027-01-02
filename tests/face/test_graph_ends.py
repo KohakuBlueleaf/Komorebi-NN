@@ -415,6 +415,20 @@ def test_a_resize_to_a_size_that_is_read(graph_of, mode):
     assert sum("upsample" in str(n.target) for n in nodes) == 1
 
 
+@pytest.mark.parametrize("mode", ["nearest", "bilinear", "bicubic"])
+def test_the_gradient_of_a_resize_to_a_size_that_is_read(graph_of, mode):
+    def call(x, size):
+        to = (max(int(size[0]), 1), int(size[1]))
+        return F.interpolate(x, size=to, mode=mode)
+
+    size, seen = torch.tensor([40, 50]).to("tt"), []
+    for how in (call, torch.compile(call, backend="tt")):
+        x = on(1, 2, 28, 28, dtype=WIDE).requires_grad_()
+        how(x, size).square().sum().backward()
+        seen.append(x.grad)
+    assert torch.allclose(*seen, rtol=1e-4, atol=1e-4)
+
+
 @pytest.mark.parametrize("how", [{"size": (40, 50)}, {"scale_factor": (2, 1.5)}])
 @pytest.mark.parametrize("mode", ["nearest", "nearest-exact", "bilinear", "bicubic"])
 def test_a_resize_stays_one_call(graph_of, mode, how):
