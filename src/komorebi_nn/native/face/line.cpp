@@ -58,14 +58,15 @@ namespace knn::face::line {
             const Storage* storage = nullptr;
             long held = 0;  // references of the line's own
             bool made = false, rounded = false;
+            uint32_t until = 0;  // the last call held while somebody else read it
         };
 
         class Line {
         public:
-            std::optional<at::Tensor> hold(
+            std::optional<Listed::Tensors> hold(
                 const std::shared_ptr<const Single>& call,
                 Listed::Held given,
-                const at::Tensor* into
+                Listed::Given into
             );
             void give(bool records);
             void end();
@@ -95,6 +96,11 @@ namespace knn::face::line {
             bool reads_made(
                 const Single& call, const Storages& outside, bool rounded = false
             ) const;
+            // Notes which results somebody else reads at this call.
+            void look();
+            // The cuts that a joint list needs: those its commands span, and after them
+            // those before which a result that it leaves out was still read.
+            uint32_t needed(const Joint& joint, uint64_t wanted) const;
             void resolve(bool records);
             bool give_joint(const Joint& joint);
             std::shared_ptr<const Joint> record(uint64_t wanted);
@@ -187,7 +193,7 @@ namespace knn::face::line {
                 size_t at = 0;
                 while (
                     at < values_.size() &&
-                    (k == call->result || values_[at].storage != outside[k].get())
+                    (call->is_result(k) || values_[at].storage != outside[k].get())
                 ) {
                     ++at;
                 }
@@ -231,7 +237,7 @@ namespace knn::face::line {
             for (size_t k = 0; k < outside.size(); ++k) {
                 for (const Value& value : values_) {
                     if (
-                        k != call.result && (rounded ? value.rounded : value.made) &&
+                        !call.is_result(k) && (rounded ? value.rounded : value.made) &&
                         value.storage == outside[k].get()
                     ) {
                         return true;
@@ -241,10 +247,10 @@ namespace knn::face::line {
             return false;
         }
 
-        std::optional<at::Tensor> Line::hold(
+        std::optional<Listed::Tensors> Line::hold(
             const std::shared_ptr<const Single>& call,
             Listed::Held given,
-            const at::Tensor* into
+            Listed::Given into
         ) {
             if (is_giver()) {
                 return std::nullopt;
@@ -273,10 +279,9 @@ namespace knn::face::line {
             if (!items_.empty() && !goes_on) {
                 resolve(true);
             }
-            const bool is_map = std::holds_alternative<HeldMap>(call->piece);
             bool reads = reads_made(*call, *outside);
-            // nothing begins with what is made; a map would not see a cast's rounding
-            if (reads && (!is_map || reads_made(*call, *outside, true))) {
+            // a map joined to a cast would not see its rounding
+            if (reads && call->maps && reads_made(*call, *outside, true)) {
                 resolve(true);
             }
             uint32_t node = 0;
@@ -285,6 +290,9 @@ namespace knn::face::line {
                 if (is_dead(node)) {
                     resolve(true);
                 }
+            }
+            if (!items_.empty()) {
+                look();
             }
             if (items_.empty()) {
                 if (stale_ || nodes_.size() > kMostNodes) {
@@ -297,20 +305,27 @@ namespace knn::face::line {
                     return std::nullopt;
                 }
             }
-            const Note& note = call->list->result();
-            auto made = queue.promise(note.bytes, items_.empty() ? g_begins : g_goes_on);
-            if (made == nullptr) {  // the cards wait for it, or have little room
-                resolve(true);
-                return std::nullopt;
+            const std::span<const Note> notes = call->list->results();
+            const size_t behind = items_.empty() ? g_begins : g_goes_on;
+            for (size_t k = 0; k < notes.size(); ++k) {
+                auto made = queue.promise(notes[k].bytes, behind);
+                if (made == nullptr) {  // the cards wait for it, or have little room
+                    outside->clear();  // what was promised before it
+                    resolve(true);
+                    return std::nullopt;
+                }
+                (*outside)[call->results[k]] = std::move(made);
             }
-            at::Tensor result;
-            if (into != nullptr) {
-                note.lay(*into, made);
-                result = *into;
-            } else {
-                result = note.over(made);
+            Listed::Tensors results;
+            for (size_t k = 0; k < notes.size(); ++k) {
+                const auto& made = (*outside)[call->results[k]];
+                if (into.empty()) {
+                    results.push_back(notes[k].over(made));
+                } else {
+                    notes[k].lay(*into[k], made);
+                    results.push_back(*into[k]);
+                }
             }
-            (*outside)[call->result] = std::move(made);
             const Node& at = nodes_[node];
             for (size_t k = 0; k < outside->size(); ++k) {
                 if (at.reads[k] >= values_.size()) {
@@ -318,8 +333,9 @@ namespace knn::face::line {
                 }
                 Value& value = values_[at.reads[k]];
                 value.storage = (*outside)[k].get();
-                value.made = value.made || k == call->result;
-                value.rounded = value.rounded || (k == call->result && call->rounds);
+                const bool made = call->is_result(k);
+                value.made = value.made || made;
+                value.rounded = value.rounded || (made && call->rounds);
                 ++value.held;
             }
             reads_ = reads_ || reads;
@@ -329,7 +345,7 @@ namespace knn::face::line {
             items_.push_back({call, std::move(*outside), node});
             waiting::any.store(true, std::memory_order_release);
             ++held;
-            return result;
+            return results;
         }
 
         // ---- giving it ----
@@ -351,6 +367,37 @@ namespace knn::face::line {
                 }
             }
             return all;
+        }
+
+        void Line::look() {
+            for (const Item& item : items_) {
+                for (const size_t place : item.call->results) {
+                    Value& value = values_[nodes_[item.node].reads[place]];
+                    if (item.outside[place].use_count() > value.held) {
+                        value.until = static_cast<uint32_t>(items_.size());
+                    }
+                }
+            }
+        }
+
+        uint32_t Line::needed(const Joint& joint, uint64_t wanted) const {
+            uint32_t cuts = joint.spanned;
+            for (size_t i = 0; i < items_.size(); ++i) {
+                if ((joint.spanned >> (i + 1) & 1) == 0) {
+                    continue;
+                }
+                for (const size_t place : items_[i].call->results) {
+                    const size_t k = nodes_[items_[i].node].reads[place];
+                    for (
+                        size_t cut = i + 1;
+                        (wanted >> k & 1) == 0 && cut <= values_[k].until;
+                        ++cut
+                    ) {
+                        cuts |= 1u << cut;
+                    }
+                }
+            }
+            return cuts;
         }
 
         void Line::resolve(bool records) {
@@ -376,9 +423,11 @@ namespace knn::face::line {
                 if (broken_) {  // some are given and gone
                     break;
                 }
-                const size_t k = nodes_[item.node].reads[item.call->result];
-                const auto& storage = item.outside[item.call->result];
-                wanted |= uint64_t{storage.use_count() > values_[k].held} << k;
+                for (const size_t place : item.call->results) {
+                    const size_t k = nodes_[item.node].reads[place];
+                    const auto& storage = item.outside[place];
+                    wanted |= uint64_t{storage.use_count() > values_[k].held} << k;
+                }
             }
             std::shared_ptr<const Joint> joint;
             bool given = false;
@@ -407,10 +456,11 @@ namespace knn::face::line {
                 give_each();
             }
             if (records) {
+                const uint32_t cuts = joint != nullptr ? needed(*joint, wanted) : 0;
                 for (size_t i = 0; i < items_.size(); ++i) {
                     Node& node = nodes_[items_[i].node];
                     ++node.tries;
-                    node.gains += joint != nullptr && (joint->spanned >> i & 1) != 0;
+                    node.gains += cuts >> i & 1;
                 }
             }
             clear();
@@ -454,7 +504,9 @@ namespace knn::face::line {
                     continue;
                 }
                 try {
-                    place(*bridge_, item.outside[item.call->result]);
+                    for (const size_t made : item.call->results) {
+                        place(*bridge_, item.outside[made]);
+                    }
                 } catch (const OutOfMemory& error) {
                     drop(item.call->list->list().steps[0].op + (": "s + error.what()));
                 }
@@ -466,8 +518,11 @@ namespace knn::face::line {
         // No memory for a result: who reads one that is not given is told so.
         void Line::drop(const std::string& why) {
             for (const Item& item : items_) {
-                if (!item.outside.empty()) {
-                    const auto& made = item.outside[item.call->result];
+                for (const size_t place : item.call->results) {
+                    if (item.outside.empty()) {
+                        break;
+                    }
+                    const auto& made = item.outside[place];
                     if (static_cast<CardStorage&>(*made).promised) {
                         made->fail(why);
                     }
@@ -506,20 +561,29 @@ namespace knn::face::line {
                 joint->values.push_back(static_cast<uint8_t>(k));
             }
             std::vector<Piece> pieces;
-            for (const Item& item : items_) {
+            for (size_t i = 0; i < items_.size(); ++i) {
+                const Item& item = items_[i];
                 const Node& node = nodes_[item.node];
-                Piece piece = item.call->piece;
                 size_t next = 0;
-                each_tensor(piece, [&](Tensor& tensor) {
-                    const size_t place = item.call->places[next++];
-                    if (place == kFixed) {
-                        recorder.constant(tensor);
-                    } else {
-                        tensor.storage = all[node.reads[place]];
-                    }
-                });
-                pieces.push_back(std::move(piece));
+                for (Piece piece : item.call->pieces) {
+                    each_tensor(piece, [&](Tensor& tensor) {
+                        const size_t place = item.call->places[next++];
+                        if (place == kFixed) {
+                            recorder.constant(tensor);
+                        } else {
+                            tensor.storage = all[node.reads[place]];
+                        }
+                    });
+                    std::visit(
+                        [&](auto& one) {
+                            one.node = static_cast<int>(i);
+                        },
+                        piece
+                    );
+                    pieces.push_back(std::move(piece));
+                }
             }
+            const size_t alone = pieces.size();  // the commands without a joint list
             std::vector<const Storage*> read;
             for (size_t k = 0; k < all.size(); ++k) {
                 if (wanted >> k & 1) {
@@ -556,7 +620,7 @@ namespace knn::face::line {
             }
             if (
                 joint->spanned != 0 && recorder.broken().empty() &&
-                recorder.steps() < items_.size()
+                recorder.steps() < alone
             ) {
                 joint->list = std::make_unique<const Recording>(recorder.list(ids));
                 ++lists;
@@ -597,43 +661,64 @@ namespace knn::face::line {
     std::shared_ptr<const Single> single_of(
         std::shared_ptr<const Listed> list, const Recorder& from
     ) {
-        if (!list->is_single() || from.pieces.size() != 1) {
+        // a command that is not told would be left out
+        if (!list->is_plain() || from.pieces.size() != list->steps()) {
             return nullptr;
         }
         auto made = std::make_shared<Single>();
-        made->piece = from.pieces[0];
-        made->result = list->place_of(list->result().id);
+        made->pieces = from.pieces;
+        for (const Note& note : list->results()) {
+            made->results.push_back(list->place_of(note.id));
+        }
         static const auto nobody = std::make_shared<Storage>();
         bool whole = true;
-        size_t last = kFixed;
-        each_tensor(made->piece, [&](Tensor& tensor) {
+        size_t writes = 0;
+        const auto read = [&](Tensor& tensor) {
             const uint64_t id = static_cast<const CardStorage&>(*tensor.storage).id;
-            last = list->place_of(id);
-            if (last != list->outside()) {
-                made->places.push_back(last);
+            const size_t at = list->place_of(id);
+            if (at != list->outside()) {
+                whole = whole && !made->is_result(at);  // nor does one read another's
+                made->places.push_back(at);
                 tensor.storage = nobody;  // there is one: each_tensor() asks
                 return;
             }
             made->places.push_back(kFixed);
             whole = whole && from.is_constant(tensor);
-        });
-        const auto* const map = std::get_if<HeldMap>(&made->piece);
-        whole = whole && last == made->result &&
-            std::ranges::count(made->places, last) == 1 &&
-            (map == nullptr || map->outputs.size() == 1);
-        made->rounds = (
-            map != nullptr && map->program.steps.size() == 1 &&
-            map->inputs.size() == 1 && map->inputs[0].dtype() == DType::fp32 &&
-            map->outputs[0].dtype() == DType::bf16
+        };
+        const auto write = [&](Tensor& tensor) {
+            const uint64_t id = static_cast<const CardStorage&>(*tensor.storage).id;
+            made->places.push_back(list->place_of(id));
+            whole = whole && made->is_result(made->places.back());
+            tensor.storage = nobody;
+            ++writes;
+        };
+        for (Piece& piece : made->pieces) {
+            each_tensor(piece, read, write);
+            const auto* const map = std::get_if<HeldMap>(&piece);
+            made->maps = made->maps || map != nullptr;
+            whole = whole && (map == nullptr || map->outputs.size() == 1);
+            made->rounds = made->rounds || (
+                map != nullptr && map->program.steps.size() == 1 &&
+                map->inputs.size() == 1 && map->inputs[0].dtype() == DType::fp32 &&
+                map->outputs[0].dtype() == DType::bf16
+            );
+        }
+        // each result is made once
+        std::vector<size_t> once = made->results;
+        std::ranges::sort(once);
+        whole = whole && writes == once.size() && std::ranges::all_of(
+            once, [&](size_t place) {
+                return std::ranges::count(made->places, place) == 1;
+            }
         );
         made->list = std::move(list);
         return whole ? made : nullptr;
     }
 
-    std::optional<at::Tensor> hold(
+    std::optional<Listed::Tensors> hold(
         const std::shared_ptr<const Single>& call,
         Listed::Held given,
-        const at::Tensor* into
+        Listed::Given into
     ) {
         return g_on ? line().hold(call, given, into) : std::nullopt;
     }

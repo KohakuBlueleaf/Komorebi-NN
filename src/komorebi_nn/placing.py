@@ -1,7 +1,8 @@
 """Where tensors live on several cards: whole on every card, or split on a dim.
 
-Nothing here is needed: new large tensors are split, parameters are kept on every card,
-and each call moves what it must. These functions choose another place by hand.
+Nothing here is needed: new large tensors are split, parameters are kept on every card
+where they fit (fitting.py), and each call moves what it must. These functions choose
+another place by hand.
 """
 
 import torch
@@ -77,10 +78,30 @@ def _mark_all(module, dim):
     return module
 
 
+def places(module):
+    """{name: dim or None} of the module's own tensors that the user placed."""
+    return module.__dict__.get("_tt_places", {})
+
+
+def fit_places(module):
+    """{name: dim} of those that the library split for want of room (fitting.py)."""
+    return module.__dict__.get("_tt_fit", {})
+
+
+def formats(module):
+    """{name: block float} of those stored so once they are on tt (block_float.py)."""
+    return module.__dict__.get("_tt_formats", {})
+
+
+def mark_format(module, name, format):
+    """Has the module's tensor `name` stored as `format` once it goes up."""
+    module.__dict__.setdefault("_tt_formats", {})[name] = format
+
+
 def apply(module):
     """Puts every tensor of `module` that has a chosen place there."""
     for owner in module.modules():
-        for name, dim in owner.__dict__.get("_tt_places", {}).items():
+        for name, dim in places(owner).items():
             tensor = owner._parameters.get(name, owner._buffers.get(name))
             if tensor is not None and tensor.device.type == "tt":
-                _C.place_(tensor.detach(), dim)
+                _C.place_(tensor.detach(), dim, True)

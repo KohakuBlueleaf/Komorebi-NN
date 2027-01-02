@@ -51,6 +51,7 @@ namespace knn {
         int card;
         uint32_t first, cores;  // the cores it ran on
         double came, started, ended;
+        uint64_t exchange = 0;  // crossings::Exchange it belongs to; 0: to none
     };
 
     // An index into several dims as one is kOutside - d where it is outside dim d.

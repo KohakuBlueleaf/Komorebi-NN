@@ -53,13 +53,16 @@ namespace knn {
         const std::function<bool(const Tensor& output)>& wanted
     );
 
-    // A product a b + bias of matrices b, rounded to `out`, a whole new tensor.
+    // A product a b + bias of matrices b, rounded to `out`, a whole new tensor. `also`,
+    // here and below: the nodes of the maps it makes too.
     struct HeldProduct {
         Operand a, b, bias;
         Tensor out;
         std::string op;
         int node = -1;
         Operand plus{};  // added to it; HeldMaps holds none with one
+        Tensor totals{};  // Ending::totals; nor with these
+        std::vector<int> also{};
     };
 
     // A convolution, its result `out` all of a new tensor.
@@ -68,30 +71,62 @@ namespace knn {
         Window window;
         std::string op;
         int node = -1;
+        std::vector<int> also{};
+    };
+
+    // A call of Device::normalize, its results whole new tensors.
+    struct HeldNorm {
+        Operand x, weight, bias;
+        uint32_t dims = 0;
+        bool centred = false;
+        double eps = 0;
+        Operand y, mean, rstd;
+        nn::Tail tail{};
+        bool ones = false;
+        std::string op;
+        int node = -1;
+        std::vector<int> also{};
     };
 
     // What one command was made of.
-    using Piece = std::variant<HeldMap, HeldProduct, HeldWindow>;
+    using Piece = std::variant<HeldMap, HeldProduct, HeldWindow, HeldNorm>;
 
-    // f(tensor) of each tensor that it reads, then of its results.
-    template <class F>
-    void each_tensor(Piece& piece, const F& f) {
+    // f(tensor) of each tensor that it reads, then result(tensor) of its results.
+    template <class F, class G>
+    void each_tensor(Piece& piece, const F& f, const G& result) {
         const auto of = [&](Operand& one) {
             if (one.base) {
                 f(one.base);
             }
         };
+        const auto made = [&](Operand& one) {
+            if (one.base) {
+                result(one.base);
+            }
+        };
         if (auto* const map = std::get_if<HeldMap>(&piece)) {
             std::ranges::for_each(map->inputs, of);
-            std::ranges::for_each(map->outputs, of);
+            std::ranges::for_each(map->outputs, made);
         } else if (auto* const product = std::get_if<HeldProduct>(&piece)) {
             of(product->a), of(product->b), of(product->bias), of(product->plus);
-            f(product->out);
+            result(product->out);
+            if (product->totals) {
+                result(product->totals);
+            }
+        } else if (auto* const norm = std::get_if<HeldNorm>(&piece)) {
+            of(norm->x), of(norm->weight), of(norm->bias);
+            made(norm->y), made(norm->mean), made(norm->rstd);
         } else {
             HeldWindow& window = std::get<HeldWindow>(piece);
             of(window.x), of(window.w), of(window.bias), of(window.plus);
-            of(window.out);
+            made(window.out);
         }
+    }
+
+    // f(tensor) of all of them.
+    template <class F>
+    void each_tensor(Piece& piece, const F& f) {
+        each_tensor(piece, f, f);
     }
 
     // Whose steps a call's are: the operators' names and their nodes.

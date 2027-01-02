@@ -130,7 +130,8 @@ Four rules, the first that applies:
    tensor, and an in-place write leaves it where it is. A call that needs it elsewhere takes
    another way if there is one, and works on a copy if there is none. A weight you `shard` stays split.
 2. **A weight is whole on every card**, unless you placed it, and so is what is made of weights
-   alone: its bf16 copy under autocast, the optimizer's state.
+   alone: its bf16 copy under autocast, the optimizer's state. Where the weights have no room
+   whole, some are *spread* (below).
 3. **Everything else follows its data.** A new tensor of at least 4 MiB (`KOMOREBI_NN_SPLIT_FROM`)
    is split along its first dim that has an element for each card, a smaller one is `same`. From
    there a call runs where its operands are split, and its result is split the same way. So a
@@ -140,6 +141,25 @@ Four rules, the first that applies:
 4. **A new constant has no place yet.** `zeros` and `full` note their number; the first write into
    a part of them, or the first read, decides where they lie. Until then they take no memory on
    several cards, so a card that has no room for them says so there and not at `zeros`.
+
+**A spread weight** (`Storage::Role::spread`) is one that `fitting.py` split for want of room. Unlike
+one the user placed it may leave its split: `choose()` weighs gathering it against moving the other operands, by time
+alone. Three things follow from why it is split:
+
+- What is gathered of it is not kept beside it: kept copies would fill the room that was missing, be dropped before
+  the next step comes round to them, and leave the free memory in pieces.
+- What a lookup reads of a spread table is laid as if the table were whole. Else the whole model would run split along
+  its features, and every product and norm would sum terms: a language model took 137 ms so and takes 69.
+- Its storage says where it goes (`TtStorage::along`) before it holds anything, so it is uploaded split, never whole.
+
+`fitting.py` chooses them in groups by the bytes a group saves over what crosses for a token: linears in pairs, up by
+their outputs and down by their inputs; an embedding by its features; a linear by itself by its inputs, for then either
+the terms are summed or the weight is gathered, and nothing behind it is left split along its features. What lies on tt
+already is laid anew by way of the host, since moving one weight after the other leaves no large run of free memory.
+
+What crosses is noted while `profile()` asks (`crossings.hpp`): each exchange has a number, which its commands carry
+too, so that their times are found. `face/whose.cpp` tells the module: the one whose forward runs, or in a backward the
+one that ran when the node was made, by the node's sequence number.
 
 Below 4 MiB the second card saves less than the commands and the exchanges it needs: half of a call
 over 4 MiB is some 20 us, and each command that waits for another begins 15 us after it. So a call on
