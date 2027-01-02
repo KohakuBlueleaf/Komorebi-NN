@@ -1894,7 +1894,8 @@ gradient of the cross entropy with the CPU's, and prints what they cost.
 
 Bags of many indices (`embedding_bag`, sum and mean, bf16, at most 8 places of bags x rows an index) are no scatter of
 rows: the scatter makes how often each bag holds each row, and a product with the table ends it, as does its
-transpose the gradient (`bag_counts`).
+transpose the gradient (`bag_counts`). A row that is not finite is taken out of that product and told to the bags that
+hold it by two small ones (`bags_times`): 0 x inf would reach them all.
 
 ## A sort
 

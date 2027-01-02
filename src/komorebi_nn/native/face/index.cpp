@@ -854,6 +854,25 @@ namespace knn::face {
                 .to(at::kBFloat16);
         }
 
+        // counts x table, where what is not finite in a row of the table reaches the bags
+        // that hold the row and no other: a product has 0 x inf in all of them.
+        T bags_times(const T& counts, const T& table) {
+            const T odd = table.isfinite().logical_not();
+            const auto type = counts.scalar_type();
+            const T sign = counts.sign(), held = sign.abs();
+            // of each bag's: how many are not finite, and their signs' sum (NaN: 0)
+            const T many = at::matmul(held, odd.to(type));
+            const T signs = at::matmul(
+                sign,
+                ((table == INFINITY).to(type) - (table == -INFINITY).to(type))
+            );
+            const T sum = at::matmul(counts, table.masked_fill(odd, 0));
+            const T some = many > 0;
+            return sum.masked_fill(some, NAN)
+                .masked_fill(some.logical_and(signs == many), INFINITY)
+                .masked_fill(some.logical_and(signs == many.neg()), -INFINITY);
+        }
+
         // sum, mean and max of the rows of each bag, by scatter.
         std::tuple<T, T, T, T> embedding_bag(
             const T& weight,
@@ -890,12 +909,14 @@ namespace knn::face {
             if (padding >= 0) {
                 const T pad = flat == padding;
                 one = one.masked_fill(pad, 0);
-                rows = counts.defined() ? rows : rows.masked_fill(pad.unsqueeze(1), mode == 2 ? -INFINITY : 0.0);
+                if (rows.defined()) {
+                    rows = rows.masked_fill(pad.unsqueeze(1), mode == 2 ? -INFINITY : 0.0);
+                }
             }
             const T size = at::zeros({b.bags}, one.options()).index_add(0, b.of, one);
             T out = (
                 counts.defined()
-                    ? at::matmul(counts, weight)
+                    ? bags_times(counts, weight)
                     : at::zeros({b.bags, weight.size(1)}, rows.options())
             );
             T places = at::empty({0}, one.options());
@@ -949,7 +970,7 @@ namespace knn::face {
                     g, indices.reshape({-1}), of, g.size(0), rows, per_sample, padding
                 );
                 if (counts.defined()) {
-                    return at::matmul(counts.t(), g);
+                    return bags_times(counts.t(), g);
                 }
             }
             g = g.index_select(0, of);

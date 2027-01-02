@@ -169,6 +169,17 @@ for a in ((0, 1, 50001), (-8, 8, 30000), (3, -5, 9999)):
 for a in ((500, 700, 0), (700, 500, -3), (600, 600, 5)):
     same(f"tril {a}", torch.tril_indices(*a, device="tt"), torch.tril_indices(*a))
     same(f"triu {a}", torch.triu_indices(*a, device="tt"), torch.triu_indices(*a))
+# What is not finite in a row reaches the bags that hold the row, and no other.
+w, j = torch.randn(300, 96).to(H), torch.randint(4, 300, (8, 2048))
+w[0], w[1, 5], w[2, 5], w[3, 7] = float("inf"), float("inf"), -float("inf"), float("nan")
+j[1, 9], j[2, 3], j[3, 1], j[3, 2], j[4, 4] = 0, 1, 1, 2, 3
+want = F.embedding_bag(j, w.float(), mode="sum")
+got = F.embedding_bag(j.to("tt"), w.to("tt"), mode="sum").cpu().float()
+alike = all(
+    torch.equal(f(want), f(got)) for f in (torch.isnan, torch.isposinf, torch.isneginf)
+)
+bad += not alike
+print("ok   " if alike else "WRONG", "bags with rows that are not finite")
 for outside in (300, -1):  # of 300 rows, in a bag that is not the last
     at = j.clone()
     at[3, 5] = outside
