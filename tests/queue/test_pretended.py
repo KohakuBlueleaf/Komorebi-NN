@@ -757,6 +757,8 @@ def test_a_product_stands_clear_of_the_command_before_it():
 # wait there for one another. What must not move stays: one that waits for the last, one
 # on an idle card, one of more than half the cores, a kernel that does not say it may.
 SMALL = """
+    import komorebi_nn
+    komorebi_nn.hold_calls(False)  # each map is a command of its own
     from pretended import HOLD, STANDS
     from komorebi_nn import _C
     def of(pages):
