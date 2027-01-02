@@ -41,6 +41,17 @@ namespace knn::face {
         }
 
         Input taken(const T& self, int dim, const Input& index) {
+            const auto type = self.scalar_type();
+            const bool byte = type == at::kBool || type == at::kByte || type == at::kChar;
+            if (byte && self.dim() > 1 && self.numel() > 65536) {
+                // a byte is exact in bf16, whose tiles the look-up picks from
+                const T wide = self.to(at::kBFloat16);
+                const T got = make(
+                    bridge().gather(elements(wide), dim, fitted(index, wide)),
+                    at::kBFloat16
+                );
+                return input(got.to(type));
+            }
             return bridge().gather(elements(self), dim, fitted(index, self));
         }
 
@@ -788,20 +799,78 @@ namespace knn::face {
         }
 
         struct Bags {
-            T of;      // the bag of each index
-            T starts;  // the first index of each bag
+            T of;  // the bag of each index
             int64_t bags;
         };
 
         Bags bags_of(const T& indices, const T& offsets, bool include_last) {
-            const T cpu = offsets.to(at::kLong).cpu();
-            const int64_t n = include_last ? cpu.numel() - 1 : cpu.numel();
-            T of = at::zeros({indices.numel() + 1}, at::kLong);
+            const int64_t n = offsets.numel() - (include_last ? 1 : 0);
+            const auto whole = indices.options().dtype(at::kInt);
+            T of = at::zeros({indices.numel() + 1}, whole);
             if (n > 1) {
-                of.index_add_(0, cpu.narrow(0, 1, n - 1), at::ones({n - 1}, at::kLong));
+                const T at = offsets.reshape({-1}).narrow(0, 1, n - 1).to(whole);
+                of.index_add_(0, at, at::ones({n - 1}, whole));
             }
             of = of.cumsum(0).narrow(0, 0, indices.numel());
-            return {of.to(indices.device()), cpu, n};
+            return {of.to(at::kLong), n};
+        }
+
+        // How often each bag holds each row, or with what weight: [bags, rows]. Few
+        // bags of many indices are then one product with the table, where a row an
+        // index would be read and added. None: bags of few indices, or not bf16.
+        T bag_counts(
+            const T& table,
+            const T& flat,
+            const T& of,
+            int64_t bags,
+            int64_t rows,
+            const OptTensor& per_sample,
+            int64_t padding
+        ) {
+            if (
+                table.scalar_type() != at::kBFloat16 || flat.numel() < 4096 ||
+                bags * rows > 8 * flat.numel()
+            ) {
+                return {};
+            }
+            T one = (
+                given(per_sample)
+                    ? per_sample->reshape({-1}).to(at::kFloat)
+                    : at::ones({flat.numel()}, table.options().dtype(at::kFloat))
+            );
+            if (padding >= 0) {
+                one = one.masked_fill(flat == padding, 0);
+            }
+            // an index outside the table gets a place outside too, which is told
+            const T row = flat.to(at::kInt);
+            const T at = at::where(
+                (row >= 0).logical_and(row < rows),
+                of.to(at::kInt) * rows + row,
+                bags * rows
+            );
+            return at::zeros({bags * rows}, one.options())
+                .index_add(0, at, one)
+                .view({bags, rows})
+                .to(at::kBFloat16);
+        }
+
+        // counts x table, where what is not finite in a row of the table reaches the bags
+        // that hold the row and no other: a product has 0 x inf in all of them.
+        T bags_times(const T& counts, const T& table) {
+            const T odd = table.isfinite().logical_not();
+            const auto type = counts.scalar_type();
+            const T sign = counts.sign(), held = sign.abs();
+            // of each bag's: how many are not finite, and their signs' sum (NaN: 0)
+            const T many = at::matmul(held, odd.to(type));
+            const T signs = at::matmul(
+                sign,
+                ((table == INFINITY).to(type) - (table == -INFINITY).to(type))
+            );
+            const T sum = at::matmul(counts, table.masked_fill(odd, 0));
+            const T some = many > 0;
+            return sum.masked_fill(some, NAN)
+                .masked_fill(some.logical_and(signs == many), INFINITY)
+                .masked_fill(some.logical_and(signs == many.neg()), -INFINITY);
         }
 
         // sum, mean and max of the rows of each bag, by scatter.
@@ -818,22 +887,38 @@ namespace knn::face {
         ) {
             const Bags b = bags_of(indices, offsets, include_last);
             const T flat = indices.reshape({-1});
+            const T counts = (
+                mode == 2 ? T()
+                          : bag_counts(
+                                weight, flat, b.of, b.bags, weight.size(0), per_sample,
+                                padding
+                            )
+            );
             // Summed in float32 and rounded once.
-            T rows = weight.index_select(0, flat).to(at::kFloat);
+            T rows;
+            if (!counts.defined()) {
+                rows = weight.index_select(0, flat).to(at::kFloat);
+            }
             T one = at::ones(
                 {flat.numel()},
                 at::TensorOptions().dtype(at::kLong).device(weight.device())
             );
-            if (given(per_sample)) {
+            if (given(per_sample) && !counts.defined()) {
                 rows = rows * per_sample->reshape({-1, 1});
             }
             if (padding >= 0) {
                 const T pad = flat == padding;
                 one = one.masked_fill(pad, 0);
-                rows = rows.masked_fill(pad.unsqueeze(1), mode == 2 ? -INFINITY : 0.0);
+                if (rows.defined()) {
+                    rows = rows.masked_fill(pad.unsqueeze(1), mode == 2 ? -INFINITY : 0.0);
+                }
             }
             const T size = at::zeros({b.bags}, one.options()).index_add(0, b.of, one);
-            T out = at::zeros({b.bags, weight.size(1)}, rows.options());
+            T out = (
+                counts.defined()
+                    ? bags_times(counts, weight)
+                    : at::zeros({b.bags, weight.size(1)}, rows.options())
+            );
             T places = at::empty({0}, one.options());
             if (mode == 2) {
                 out = at::index_reduce(out, 0, b.of, rows, "amax", false);
@@ -848,7 +933,9 @@ namespace knn::face {
                 places = at::index_reduce(places, 0, b.of, at, "amin", true);
                 places = places.masked_fill(places == 2147483647, 0);
             } else {
-                out.index_add_(0, b.of, rows);
+                if (!counts.defined()) {
+                    out.index_add_(0, b.of, rows);
+                }
                 if (mode == 1) {
                     out = out / size.clamp_min(1).unsqueeze(1);
                 }
@@ -878,6 +965,14 @@ namespace knn::face {
                     ? grad / size.clamp_min(1).unsqueeze(1).to(grad.scalar_type())
                     : grad
             );
+            if (!by_freq) {
+                const T counts = bag_counts(
+                    g, indices.reshape({-1}), of, g.size(0), rows, per_sample, padding
+                );
+                if (counts.defined()) {
+                    return bags_times(counts.t(), g);
+                }
+            }
             g = g.index_select(0, of);
             if (given(per_sample)) {
                 g = g * per_sample->reshape({-1, 1});
@@ -936,6 +1031,22 @@ namespace knn::face {
 
         // ---- searching ----
 
+        // The same for many elements of one sorted line: sorted together, each
+        // element's count is how many of the line's own go before it.
+        T search_together(const T& sorted, const T& flat, bool right) {
+            const int64_t n = sorted.numel(), m = flat.numel();
+            const int64_t first = right ? 0 : m;  // where the line's begin
+            const T all = right ? at::cat({sorted, flat}) : at::cat({flat, sorted});
+            const T order = (
+                std::get<1>(at::sort(all, std::optional<bool>(true), 0, false))
+            );
+            const T own = right ? order < n : order >= first;
+            const T count = at::cumsum(own, 0);
+            T found = at::empty_like(count);
+            found.index_copy_(0, order, count);
+            return found.narrow(0, right ? n : 0, m).to(at::kInt);
+        }
+
         // How many of the sorted values are below (right: not above) each element, by
         // halving: one read a step.
         T search(const T& sorted, const T& self, bool out_int32, bool right) {
@@ -943,6 +1054,12 @@ namespace knn::face {
             const bool shared = sorted.dim() == 1;
             const auto type = out_int32 ? at::kInt : at::kLong;
             const T wide = shared ? self.reshape({-1}) : self;
+            if (
+                shared && n >= 64 && wide.numel() >= 65536 &&
+                sorted.scalar_type() == self.scalar_type() && !self.is_complex()
+            ) {
+                return search_together(sorted, wide, right).reshape(self.sizes()).to(type);
+            }
             T low = at::zeros(wide.sizes(), self.options().dtype(at::kInt));
             if (self.numel() && n) {
                 int64_t step = 1;
@@ -1186,6 +1303,16 @@ namespace knn::face {
                 return out.fill_(invert);
             }
             const auto common = at::result_type(elements, tests);
+            constexpr int64_t kFew = 128;  // tests: each held against every element
+            if (
+                tests.numel() <= kFew &&
+                elements.numel() <= (int64_t(1) << 28) / tests.numel()
+            ) {
+                const T one = tests.reshape({-1, 1}).to(common);
+                const T hit = (one == elements.reshape({1, -1}).to(common)).any(0);
+                const T found = hit.view(elements.sizes());
+                return out.copy_(invert ? found.logical_not() : found);
+            }
             const T sorted = std::get<0>(at::sort(tests.reshape({-1}).to(common)));
             const T e = elements.to(common);
             const T at = search(sorted, e, true, false).clamp_max(sorted.numel() - 1);

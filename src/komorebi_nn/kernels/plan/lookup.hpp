@@ -176,7 +176,7 @@ namespace nn::plan {
             const Store &source = from.store, &out = to.store;
             if (
                 rank < 2 || !out.tiles || source.type != out.type ||
-                (out.type != kBf16 && out.type != kFp32) || index.store.tiles ||
+                item_shift(out.type) == 0 || index.store.tiles ||
                 !in_order(to) || to.sizes[rank - 1] != out.width() ||
                 to.sizes[rank - 2] != out.height()
             ) {
@@ -670,7 +670,7 @@ namespace nn::plan {
             const size_t rank = to_.sizes.size();
             return (
                 rank >= 2 && dim_ + 1 == rank && index_.sizes[rank - 2] == 1 &&
-                to_.sizes[rank - 2] >= 16
+                to_.sizes[rank - 2] >= 2
             );
         }
 

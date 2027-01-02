@@ -283,7 +283,9 @@ A unit is a piece of a line of the target's pages, and a core makes whole units.
   0.5 us a page of bf16, 0.9 of float32, where lists of copies took 0.8 and 1.1.
 
 A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
-tells it. The tables are bf16 or float32; an integer table goes by the walk. Where the lookup can
+tells it. The tables have elements of 2 or 4 bytes; large ones of a byte are looked up as bf16, which holds a byte
+exactly (`taken`, `native/face/index.cpp`). By the walk int64 along dim 0 of 1,440 x 1,440 took 20.4 ms, and takes
+0.45. Where the lookup can
 read rows out of rows, it always does.
 
 A call need not be in the form the kernel takes (`GatherPlan`). An index with stride 0 over a dim
@@ -475,6 +477,9 @@ A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256
 multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`),
 also for what is made of them (`stored_as`).
 
+An operand one page of which comes out of more source pages than a core holds (a dense integer matrix turned, beside
+one that is not) is laid in order first, by blocks (`turned_as`): 6.2 ms before, 0.34 now.
+
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
 `narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, a flat
@@ -563,11 +568,13 @@ and the result lies dense. Matrices with a b each stay as they are.
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
   by it, so the best comes first and most are never opened. Inside a cut of the cores every cut into
   blocks meets one bound after another, each closer and dearer (`least_of`): of some 8,000 for a
-  product about 240 are laid out in L1. A bound only leaves out what cannot win. A new shape is planned once,
-  in 3 ms on average for 887 products (half of them under 1.6) and 17 ms for a convolution, which is weighed in
-  up to three forms. Of a gathered operand's tile rows only those near an image's edge and one period of lines are
-  gone through; the others are as those, some source rows on (`Copies::repeats_a_line`, plan/source.hpp). For shapes a fit has not seen, the cut taken is about 4 % slower than the best of a dozen
-  measured, half of them under 1.2 %.
+  product about 240 are laid out in L1. A bound only leaves out what cannot win, so a closer one changes no plan: the
+  last of them is the estimate itself with any places for chunks (`estimate`, `least`), and sizes of a chunk of which not
+  even one line by one column fits are not tried at all. A new shape is planned once, and where its views begin is no part
+  of the shape. A gathered bf16 operand is weighed in up to three forms: first the one where compute selects the rows,
+  which is soon done and tells how short the other has to be. A convolution takes some 2 to 30 ms.
+  ([A new shape](#a-new-shape-of-a-large-image) says what a large image takes.) For shapes a fit has not seen, the cut
+  taken is about 4 % slower than the best of a dozen measured, half of them under 1.2 %.
 - The estimate's prices (`Costs`) are fitted to the cards' own times of some 11,000 plans of 870 products, from 64 to
   8,192 rows, columns and channels. What they say of a product: a chunk begins with 1,170 cycles; where a block's side is
   odd, the subblocks have two shapes or four, and the units are set anew for each in every chunk, 170 cycles a time; cores
@@ -697,6 +704,25 @@ of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the 
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
 
+### A new shape of a large image
+
+The tile rows of an image's result are mostly alike: those of one line are as those some lines before, and those of an image
+as the image's before, with source rows that lie some tiles on. `Copies` (`plan/source.hpp`) finds from the sizes alone for
+which tile rows that is so (`find_lines`, `find_images`) and goes through the others only: one period of lines and what is
+near an edge, 48 tile rows of 675,840 for ten images of 1,408 x 1,536. What the planner asks is then told of these:
+
+- How many source rows the chunks of a block read on average (`read`), for all heights of a block at once: a source row
+  that was met last g tile rows before is read anew by the min(g, height) blocks that begin in between (`count_reads`).
+- The most of them that one chunk holds (`need`, `picks`), which the layout asks for: over the places of a block that differ.
+- The table. Blocks that are alike have one part. Where a table is over 1 MB and that makes it less than half as long,
+  each part is there once behind an index (`Product::indexed`): 8 bytes a block, the part's first page and how many tiles
+  its source rows lie on. The mover reads the entry to where the part will lie, then the part, and adds the tiles to each
+  row it reads (`Gather::read_row`). Compute reads only runs and patterns, which are the same. 675 MB became under 3.
+
+An image whose lines do not fill whole tiles has a period of up to 32 lines, and with a dimension more one for each place in it:
+4 x 2,048 x 2,048 to a transposed convolution's 2,047 a line are 9,216 tile rows of 64 taps and as many different parts, and
+take about a second.
+
 ### Rows of an image that compute selects
 
 A tile of a convolution's a is 32 rows, each of some tile of the image. Where the taps' rows lie apart, at a stride
@@ -705,7 +731,7 @@ above all, a mover makes it by up to 32 copies in L1 for each half of a line, an
 the image as it lies and P_s zeros and ones, a one where a row of T is a row of X_s.
 
 - The movers bring whole tiles only, to each core for itself: no chunk of a is cast, and each core has the
-  words of the table and the patterns P of its blocks (`Copies::table_of_picks`). The patterns are bfp4 tiles of 576
+  words of the table and the patterns P of its blocks (`Copies::parts_of_picks`). The patterns are bfp4 tiles of 576
   bytes; at a stride of 2 a few of them serve all tiles of a block.
 - P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
   The error against float64 is that of the other way.
@@ -747,7 +773,7 @@ is and compute turns them. The tiles of X are b, and here b is the operand the m
 - A core has some tiles of the outputs, some columns and a share of the pixels, and adds its sums up with the
   cores that have the other shares. The rows of X that two taps meet are mostly the same ones, and so
   are those of two chunks one below the other. So each mover that makes chunks walks down pixels of its own, side
-  by side, and keeps the rows that its next chunk needs too (`walked`, `Copies::table_of_walks`): the
+  by side, and keeps the rows that its next chunk needs too (`walked`, `Copies::parts_of_walks`): the
   image is read about once for each band of columns.
 - A run of rows may go on from one source tile row into the next. In a walk the next one need not lie behind it, for it
   takes the place of a row that is done with; the table then cuts the run.
@@ -1866,6 +1892,11 @@ Microseconds a call in a row by the dim, fp32, before the target stayed in place
 `tests/queue/scatters_in_torch.py` compares torch's gathers, scatters, index writes and the
 gradient of the cross entropy with the CPU's, and prints what they cost.
 
+Bags of many indices (`embedding_bag`, sum and mean, bf16, at most 8 places of bags x rows an index) are no scatter of
+rows: the scatter makes how often each bag holds each row, and a product with the table ends it, as does its
+transpose the gradient (`bag_counts`). A row that is not finite is taken out of that product and told to the bags that
+hold it by two small ones (`bags_times`): 0 x inf would reach them all.
+
 ## A sort
 
 `plan_sort` (`plan/sort.hpp`) sorts along one dimension; a topk is a sort that keeps the
@@ -1922,6 +1953,10 @@ What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over de
 | cumsum, bf16 | 35 / 410 | 72 / 1,936 | 85 / 411 | 260 / 1,938 |
 | cumsum, fp32 | 29 / 30,476 | 62 / 144,454 | 69 / 30,934 | 214 / 146,854 |
 
+A search of 65,536 elements and more in one sorted line (`searchsorted`, `bucketize`, `isin`) sorts both together,
+counts the line's own by a running sum and puts the counts back (`search_together`, `native/face/index.cpp`): 2^21 in
+2^21 take 16 ms, by halving 117. Most of it is the sort. `isin` of at most 128 tests holds each against every element.
+
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
 
@@ -1962,6 +1997,11 @@ One P150A, microseconds of a call in a row, bf16 and fp32:
 | 4,096 x 1,280 | 51.9 | 106.6 | 59.4 | 114.4 | |
 | 16,384 x 1,280 | 225.6 | 427.5 | 216.7 | 439.1 | 2,978, 2,746 |
 | 16,384 x 320 | 154.9 | 143.0 | 56.3 | 109.9 | 852, 725 |
+
+Along a dim before the last whose lines do not lie so (dense rows, or a dim before the last two), everything behind
+the dim is taken as one row of a matrix in tiles first (`scan_by_columns`): a sum goes down it as above, an extreme's
+turn to rows goes by blocks. 205 x 8 x 1,280 along dim 0, bf16: a sum 6.7 ms before, 0.11 now; `cummax` 13.1, 1.8.
+Lines of fewer than 8 elements do not pay for it: 2 x 1,024 x 1,024 along dim 0 still takes 0.9 ms.
 
 `tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.

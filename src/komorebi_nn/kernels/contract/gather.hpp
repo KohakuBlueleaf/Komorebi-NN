@@ -150,24 +150,32 @@ namespace nn {
                 start_rows();
             } else {
                 held_ = part;
-                const uint32_t first = part * p_.table_pages;
-                noc_async_read_set_trid(kTagGather);
-                for (uint32_t i = 0; i < p_.table_pages; ++i) {
-                    room_.take(1);
-                    noc_async_read_one_packet(
-                        page_noc(p_.table, first + i, kTablePage, 0),
-                        table_at_ + i * kTablePage,
-                        kTablePage
-                    );
+                if (p_.indexed) {  // its entry first, where the part will lie
+                    const uint32_t page = part / (kTablePage / 8);
+                    const uint32_t at = (part - page * (kTablePage / 8)) * 8;
+                    entry_ = table_at_ + at % 64;
+                    read_table(page, at - at % 64, 1, 64);
+                    state_ = kIndex;
+                } else {
+                    read_table(part * p_.table_pages, 0, p_.table_pages, kTablePage);
+                    state_ = kTable;
                 }
-                noc_async_read_set_trid(0);
-                state_ = kTable;
             }
             return lines.count * chunk.inner() * line_ * 64;
         }
 
         bool issue() {
             switch (state_) {
+                case kIndex:
+                    if (landed()) {
+                        invalidate_l1_cache();
+                        moved_ = *l1_words(entry_ + 4);
+                        read_table(
+                            *l1_words(entry_), 0, p_.table_pages, kTablePage
+                        );
+                        state_ = kTable;
+                    }
+                    return true;
                 case kTable:
                     if (landed()) {
                         invalidate_l1_cache();
@@ -216,6 +224,22 @@ namespace nn {
         }
 
     private:
+        // Reads `bytes` of each of `count` pages of the table to where its part lies.
+        __attribute__((noinline)) void read_table(
+            uint32_t page, uint32_t from, uint32_t count, uint32_t bytes
+        ) {
+            noc_async_read_set_trid(kTagGather);
+            for (uint32_t i = 0; i < count; ++i) {
+                room_.take(1);
+                noc_async_read_one_packet(
+                    page_noc(p_.table, page + i, kTablePage, from),
+                    table_at_ + i * kTablePage,
+                    bytes
+                );
+            }
+            noc_async_read_set_trid(0);
+        }
+
         void start_rows() {
             // The table begins with where each piece's part does.
             rows_at_ = table_at_ + *l1_words(table_at_ + piece_ * 4) * 4;
@@ -234,7 +258,7 @@ namespace nn {
 
         void read_row() {
             const uint32_t word = *l1_words(rows_at_ + source_ * 4);
-            const uint32_t row = word & ((1u << kRowBits) - 1);
+            const uint32_t row = (word + moved_) & ((1u << kRowBits) - 1);
             const uint32_t place = word >> kRowBits;
             const uint32_t face = 16 * line_;
             noc_async_read_set_trid(kTagGather);
@@ -337,7 +361,7 @@ namespace nn {
             return left_ != 0;
         }
 
-        enum State : uint32_t { kTable, kRows, kRowsCome, kMake };
+        enum State : uint32_t { kIndex, kTable, kRows, kRowsCome, kMake };
 
         const Product& p_;
         const Seat& here_;
@@ -348,6 +372,7 @@ namespace nn {
         const SelectTokens tokens_;
         uint32_t held_ = ~0u;  // the part of the table that is in L1
         uint32_t table_at_ = table_;
+        uint32_t entry_ = 0, moved_ = 0;  // of an index; tiles to add to the part's rows
         uint32_t to_ = 0, left_ = 0,
                  run_ = 0;  // where the next tile goes, tiles to make
         uint32_t piece_ = 0, rows_at_ = 0, sources_ = 0, source_ = 0, runs_ = 0;
