@@ -10,6 +10,89 @@
 
 namespace nn::plan {
 
+    inline void plan_scan(
+        ScanOp op,
+        const View& in,
+        size_t dim,
+        const View& out,
+        const View* places,
+        const Card& card,
+        std::vector<Command>& commands
+    );
+
+    // A scan along a dim before the last, whose lines lie apart: everything behind the
+    // dim as one row of a matrix in tiles, which a scan goes down as it lies or a move
+    // by blocks turns. false: it is so already, or few or short lines.
+    inline bool scan_by_columns(
+        ScanOp op,
+        const View& in,
+        size_t dim,
+        const View& out,
+        const View* places,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const size_t rank = in.sizes.size();
+        if (
+            dim + 1 == rank || in.sizes[dim] < 8 ||
+            (dim + 2 == rank && whole_tiles(in))
+        ) {
+            return false;
+        }
+        std::vector<int64_t> sizes{1, in.sizes[dim], 1};
+        for (size_t i = 0; i < rank; ++i) {
+            sizes[0] *= i < dim ? in.sizes[i] : 1;
+            sizes[2] *= i > dim ? in.sizes[i] : 1;
+        }
+        if (sizes[2] < 16) {
+            return false;
+        }
+        // the three dims over dense rows: the view's own, or a storage for them
+        const auto rows_of = [&](const View& view, bool& own) {
+            const int64_t first = dense_from(view);
+            own = !view.store.tiles && first >= 0;
+            Store store{0, view.store.type, false, sizes};
+            if (!own) {
+                store.address = scratch_of(store, card);
+                return View::whole(store);
+            }
+            View rows = View::whole(store);
+            rows.store = view.store;
+            rows.offset = first;
+            return rows;
+        };
+        const auto in_tiles = [&](const View& view) {
+            Store store{0, view.store.type, true, sizes};
+            store.address = scratch_of(store, card);
+            return View::whole(store);
+        };
+        const auto shaped = [&](View rows) {  // the same with the call's dims
+            rows.store.shape = in.sizes;
+            return View::whole(rows.store);
+        };
+        bool own = false;
+        const View source = rows_of(in, own);
+        if (!own) {
+            plan_move(in.sizes, in, shaped(source), card, commands);
+        }
+        const View x = in_tiles(in), y = in_tiles(out);
+        plan_move(sizes, source, x, card, commands);
+        const View at = places ? in_tiles(*places) : y;
+        plan_scan(op, x, 1, y, places ? &at : nullptr, card, commands);
+        const auto back = [&](const View& made, const View& to) {
+            const View rows = rows_of(to, own);
+            plan_move(sizes, made, rows, card, commands);
+            if (!own) {
+                plan_move(to.sizes, shaped(rows), to, card, commands);
+            }
+        };
+        back(y, out);
+        if (places) {
+            back(at, *places);
+        }
+        return true;
+    }
+
     // The running `op` of `in` along `dim` into `out`; `places`: where a most or least
     // was met last, or null.
     inline void plan_scan(
@@ -21,6 +104,9 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
+        if (scan_by_columns(op, in, dim, out, places, card, commands)) {
+            return;
+        }
         const View from = last_of(in, dim);
         Scan call{};
         call.count = out.store.count();
